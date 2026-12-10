@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.11
-FROM golang:1.27.1-trixie@sha256:433790e515d27dc6003e847e644cc0af956985cf315c1c58a3b73ee2dd305183 AS build
+FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS build
 ARG VERSION=0.1.0
 WORKDIR /src
 COPY go.mod ./
