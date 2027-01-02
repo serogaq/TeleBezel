@@ -50,6 +50,16 @@ std::optional<std::int64_t> update_chat_id(const td_api::Object &object) {
   }
 }
 
+const char *list_name(const td_api::ChatList *list) {
+  if (list == nullptr)
+    return nullptr;
+  if (list->get_id() == td_api::chatListMain::ID)
+    return "main";
+  if (list->get_id() == td_api::chatListArchive::ID)
+    return "archive";
+  return nullptr;
+}
+
 UnreadCounters *unread_counters(Account &account, const td_api::ChatList *list) {
   if (list == nullptr)
     return nullptr;
@@ -403,12 +413,42 @@ void RuntimeEngine::handle_update(std::int32_t client_id, td_api::Object &object
     }
   } else if (object.get_id() == td_api::updateUnreadChatCount::ID) {
     const auto &update = static_cast<td_api::updateUnreadChatCount &>(object);
-    if (auto *const counters = unread_counters(account, update.chat_list_.get()))
+    auto *const counters = unread_counters(account, update.chat_list_.get());
+    if (counters != nullptr && counters->chats != update.unread_unmuted_count_) {
       counters->chats = update.unread_unmuted_count_;
+      UpdateJournal::coalesce(context_, account,
+                              {{"type", "unread_changed"}, {"list", list_name(update.chat_list_.get())}});
+    }
   } else if (object.get_id() == td_api::updateUnreadMessageCount::ID) {
     const auto &update = static_cast<td_api::updateUnreadMessageCount &>(object);
-    if (auto *const counters = unread_counters(account, update.chat_list_.get()))
+    auto *const counters = unread_counters(account, update.chat_list_.get());
+    if (counters != nullptr && counters->messages != update.unread_unmuted_count_) {
       counters->messages = update.unread_unmuted_count_;
+      UpdateJournal::coalesce(context_, account,
+                              {{"type", "unread_changed"}, {"list", list_name(update.chat_list_.get())}});
+    }
+  } else if (object.get_id() == td_api::updateFile::ID) {
+    const auto &update = static_cast<td_api::updateFile &>(object);
+    if (!update.file_)
+      return;
+    const auto found = account.media_demands.find(update.file_->id_);
+    const auto *const local = update.file_->local_.get();
+    if (found == account.media_demands.end() || local == nullptr)
+      return;
+    const bool completed = local->is_downloading_completed_;
+    if (!completed && local->is_downloading_active_)
+      return;
+    for (const auto &demand : found->second) {
+      UpdateJournal::append_event(context_, account,
+                                  {{"type", "media_changed"},
+                                   {"chat_id", std::to_string(demand.chat_id)},
+                                   {"message_id", std::to_string(demand.message_id)},
+                                   {"index", demand.index},
+                                   {"state", completed ? "ready" : "failed"}});
+    }
+    account.media_demands.erase(found);
+    std::erase(account.media_demand_order, update.file_->id_);
+    return;
   } else if (object.get_id() == td_api::updateUser::ID) {
     const auto &update = static_cast<td_api::updateUser &>(object);
     if (update.user_) {

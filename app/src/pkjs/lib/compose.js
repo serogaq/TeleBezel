@@ -3,9 +3,12 @@ var ACCOUNT_PATTERN = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]
 var CHAT_PATTERN = /^-?[1-9][0-9]{0,18}$/;
 var MESSAGE_PATTERN = /^[1-9][0-9]{0,18}$/;
 var SENDS_KEY = 'telebezel-sends';
+var DRAFT_KEY = 'telebezel-draft';
 var TEMPLATES_KEY = 'telebezel-templates';
 var COUNTER_KEY = 'telebezel-draft-counter';
-var ENTRY_TTL_MS = 3600000;
+var ENTRY_TTL_MS = 7 * 24 * 3600000;
+var DRAFT_TTL_MS = 3600000;
+var ENTRY_LIMIT = 16;
 var TRACK_WINDOW_MS = 120000;
 var TRACK_DELAYS_MS = [2000, 4000, 8000, 15000, 30000];
 var POST_WINDOW_MS = 20000;
@@ -40,12 +43,21 @@ function utf8Bytes(value) {
   return bytes;
 }
 
+function namespace(value) { return [value.address, value.ssl ? 1 : 0, value.token].join('\n'); }
+
 function fingerprint(value) {
-  var source = [value.address, value.ssl ? 1 : 0, value.token].join('|');
-  var hash = 5381;
-  for (var index = 0; index < source.length; ++index) { hash = ((hash * 33) ^ source.charCodeAt(index)) >>> 0; }
-  return hash.toString(16);
+  var source = namespace(value);
+  var first = 5381;
+  var second = 2166136261;
+  for (var index = 0; index < source.length; ++index) {
+    var code = source.charCodeAt(index);
+    first = ((first * 33) ^ code) >>> 0;
+    second = Math.imul(second ^ code, 16777619) >>> 0;
+  }
+  return ('0000000' + first.toString(16)).slice(-8) + ('0000000' + second.toString(16)).slice(-8);
 }
+
+function final(state) { return state === 'sent' || state === 'failed'; }
 
 function create(options) {
   var protocol = options.protocol;
@@ -54,10 +66,12 @@ function create(options) {
   var setTimer = options.setTimeout || setTimeout;
   var clearTimer = options.clearTimeout || clearTimeout;
   var random = options.random || Math.random;
+  var link = options.link;
   var drafts = {};
   var entries = [];
   var trackers = {};
   var loaded = false;
+  var lastDraftId = 0;
 
   function log(line) { if (options.log) { options.log('TeleBezel ' + line); } }
 
@@ -74,8 +88,10 @@ function create(options) {
     try {
       if (value === null) { options.storage.removeItem(key); }
       else { options.storage.setItem(key, JSON.stringify(value)); }
+      return true;
     } catch (_error) {
       log('storage write failed for ' + key);
+      return false;
     }
   }
 
@@ -84,43 +100,62 @@ function create(options) {
     return options.settings.validate(value).ok ? value : null;
   }
 
+  function serialize(entry) {
+    return {draftId: entry.draftId, attempt: entry.attempt, key: entry.key, operationId: entry.operationId || null, temporaryId: entry.temporaryId || null,
+      state: entry.state, error: entry.error || null, retryAfter: entry.retryAfter || 0, retryable: Boolean(entry.retryable),
+      replyDropped: Boolean(entry.replyDropped), messageId: entry.messageId || null, account: entry.account, chat: entry.chat, reply: entry.reply || '',
+      title: '', text: entry.receipt ? '' : entry.text, created: entry.created, tracked: entry.tracked || entry.created,
+      fingerprint: entry.fingerprint, delivered: entry.delivered || null, receipt: Boolean(entry.receipt)};
+  }
+
+  function live(entry) { return !entry.discarded && now() - entry.created < ENTRY_TTL_MS; }
+
+  function persist() {
+    entries = entries.filter(live);
+    var stored = entries.map(serialize);
+    if (!write(SENDS_KEY, stored.length ? stored : null)) { return false; }
+    var check = read(SENDS_KEY) || [];
+    return check.length === stored.length;
+  }
+
+  function adopt(entry) {
+    if (!drafts[entry.draftId]) {
+      drafts[entry.draftId] = {id: entry.draftId, account: entry.account, chat: entry.chat, reply: entry.reply || '', title: entry.title, text: entry.text,
+        units: entry.text.length, bytes: utf8Bytes(entry.text), tooLong: false, attempts: {}};
+    }
+    drafts[entry.draftId].attempts[entry.attempt] = entry;
+  }
+
   function load() {
     if (loaded) { return; }
     loaded = true;
     var value = currentSettings();
-    var stored = read(SENDS_KEY);
     var mark = value ? fingerprint(value) : '';
+    var stored = read(SENDS_KEY);
     entries = (Array.isArray(stored) ? stored : []).filter(function(entry) {
       return entry && typeof entry.key === 'string' && entry.fingerprint === mark && now() - entry.created < ENTRY_TTL_MS &&
-        entry.state !== 'sent' && ACCOUNT_PATTERN.test(entry.account || '') && CHAT_PATTERN.test(entry.chat || '');
+        ACCOUNT_PATTERN.test(entry.account || '') && CHAT_PATTERN.test(entry.chat || '') && typeof entry.text === 'string';
     });
     entries.forEach(function(entry) {
       entry.waiters = [];
-      entry.restored = true;
-      if (entry.state === 'dispatching') { entry.state = 'unknown'; }
-      if (!drafts[entry.draftId]) {
-        drafts[entry.draftId] = {id: entry.draftId, account: entry.account, chat: entry.chat, reply: entry.reply || '', title: entry.title,
-          text: entry.text, units: entry.text.length, bytes: utf8Bytes(entry.text), tooLong: false, attempts: {}};
-      }
-      drafts[entry.draftId].attempts[entry.attempt] = entry;
+      if (entry.state === 'dispatching') { entry.state = 'unknown'; entry.error = 'operation.outcome_unknown'; }
+      if (!entry.receipt) { entry.restored = true; }
+      adopt(entry);
     });
+    var draft = read(DRAFT_KEY);
+    if (draft && draft.fingerprint === mark && now() - draft.created < DRAFT_TTL_MS && typeof draft.text === 'string' && !drafts[draft.id] &&
+        ACCOUNT_PATTERN.test(draft.account || '') && CHAT_PATTERN.test(draft.chat || '')) {
+      drafts[draft.id] = {id: draft.id, account: draft.account, chat: draft.chat, reply: draft.reply || '', title: draft.title || '', text: draft.text,
+        units: draft.text.length, bytes: utf8Bytes(draft.text), tooLong: draft.text.length > MAX_TEXT_UNITS, attempts: {}};
+    }
     persist();
-  }
-
-  function persist() {
-    var kept = entries.filter(function(entry) { return entry.state !== 'sent' && !entry.discarded && now() - entry.created < ENTRY_TTL_MS; });
-    write(SENDS_KEY, kept.length ? kept.map(function(entry) {
-      return {draftId: entry.draftId, attempt: entry.attempt, key: entry.key, operationId: entry.operationId || null, state: entry.state,
-        error: entry.error || null, retryAfter: entry.retryAfter || 0, retryable: Boolean(entry.retryable),
-        replyDropped: Boolean(entry.replyDropped), messageId: entry.messageId || null, account: entry.account, chat: entry.chat,
-        reply: entry.reply || '', title: entry.title || '', text: entry.text, created: entry.created, tracked: entry.tracked || entry.created,
-        fingerprint: entry.fingerprint};
-    }) : null);
   }
 
   function nextDraftId() {
     var counter = read(COUNTER_KEY);
-    var value = (typeof counter === 'number' && counter > 0 && counter < 0xFFFFFFF0 ? counter : 0) + 1;
+    var base = typeof counter === 'number' && counter > 0 && counter < 0xFFFFFFF0 ? counter : 0;
+    var value = Math.max(base, lastDraftId) + 1;
+    lastDraftId = value;
     write(COUNTER_KEY, value);
     return value;
   }
@@ -132,23 +167,15 @@ function create(options) {
     return value;
   }
 
-  function respond(sequence, code, records, flags) {
+  function respond(sequence, code, records, flags, delivered) {
     var chunks = code === protocol.result.ok ? codec.pack(records || [], options.budget()) : [[]];
     chunks.forEach(function(chunk, index) {
       var message = {RESPONSE_KIND: protocol.response.data, REQUEST_SEQ: sequence, RESULT_CODE: code, CHUNK_INDEX: index,
         CHUNK_TOTAL: chunks.length, PAGE_FLAGS: flags || 0};
       if (chunk.length > 0) { message.PAYLOAD = chunk; }
-      options.transport.send(message, sequence);
+      options.transport.send(message, sequence, 'urgent', index === chunks.length - 1 ? delivered : null);
     });
     if (code !== protocol.result.ok) { log('compose request ' + sequence + ' result ' + code); }
-  }
-
-  function push(records) {
-    if (!records.length) { return; }
-    codec.pack(records, options.budget()).forEach(function(chunk) {
-      options.transport.send({RESPONSE_KIND: protocol.response.push, REQUEST_SEQ: 0, RESULT_CODE: protocol.result.ok, CHUNK_INDEX: 0,
-        CHUNK_TOTAL: 1, PAGE_FLAGS: 0, PAYLOAD: chunk});
-    });
   }
 
   function resultCode(error) {
@@ -186,16 +213,33 @@ function create(options) {
       account: entry.account,
       chat: entry.chat,
       message: entry.messageId || '',
-      title: entry.title || '',
+      title: entry.title || (options.title ? options.title(entry.account, entry.chat) : ''),
       preview: entry.text.length > PREVIEW_CHARS ? entry.text.slice(0, PREVIEW_CHARS) : entry.text
     }, restored);
   }
 
+  function acknowledged(entry, state) {
+    if (entry.discarded || entry.state !== state) { return; }
+    entry.delivered = state;
+    entry.restored = false;
+    if (final(state)) { entry.receipt = true; }
+    persist();
+  }
+
+  function deliver(entry, restored) {
+    if (!options.deliver) { return; }
+    var state = entry.state;
+    options.deliver(record(entry, restored), function(outcome) {
+      if (outcome === 'applied') { acknowledged(entry, state); }
+    });
+  }
+
   function apply(entry, operation) {
     if (!operation || typeof operation !== 'object') { return false; }
-    var before = entry.state + '|' + (entry.error || '');
+    var before = entry.state + '|' + (entry.error || '') + '|' + (entry.messageId || '');
     if (typeof operation.id === 'string') { entry.operationId = operation.id; }
     if (typeof operation.operation_id === 'string') { entry.operationId = operation.operation_id; }
+    if (MESSAGE_PATTERN.test(operation.temporary_message_id || '')) { entry.temporaryId = operation.temporary_message_id; }
     var state = operation.state;
     if (['pending', 'sent', 'failed', 'unknown'].indexOf(state) === -1) { return false; }
     if (entry.state === 'sent' || (entry.state === 'failed' && state !== 'failed')) { return false; }
@@ -206,13 +250,16 @@ function create(options) {
     entry.retryable = operation.retryable === true;
     entry.replyDropped = operation.reply_dropped === true;
     if (typeof operation.message_id === 'string') { entry.messageId = operation.message_id; }
-    return before !== entry.state + '|' + (entry.error || '');
+    return before !== entry.state + '|' + (entry.error || '') + '|' + (entry.messageId || '');
   }
 
   function settle(entry) {
     var waiters = entry.waiters || [];
     entry.waiters = [];
-    waiters.forEach(function(sequence) { respond(sequence, protocol.result.ok, [record(entry, false)], 0); });
+    var state = entry.state;
+    waiters.forEach(function(sequence) {
+      respond(sequence, protocol.result.ok, [record(entry, false)], 0, function(ok) { if (ok) { acknowledged(entry, state); } });
+    });
   }
 
   function forget(entry) {
@@ -240,23 +287,34 @@ function create(options) {
   }
 
   function dispatch(entry, value, done) {
+    var token = link.token();
     var started = now();
     var attempt = 0;
+    var ambiguous = false;
     function post() {
+      if (!link.live(token)) { return; }
       ++attempt;
       var body = {text: entry.text};
       if (entry.reply) { body.reply_to_message_id = entry.reply; }
       options.api.sendMessage(value, entry.account, entry.chat, body, entry.key, function(result) {
+        if (!link.live(token)) { return; }
         if (result.ok) {
           apply(entry, result.data.operation);
           done(null);
           return;
         }
         if (lost(result)) {
+          ambiguous = true;
           if (attempt < POST_ATTEMPTS && now() - started < POST_WINDOW_MS) {
             setTimer(post, 1000 * attempt);
             return;
           }
+          entry.state = 'unknown';
+          entry.error = 'operation.outcome_unknown';
+          done(null);
+          return;
+        }
+        if (ambiguous) {
           entry.state = 'unknown';
           entry.error = 'operation.outcome_unknown';
           done(null);
@@ -285,83 +343,107 @@ function create(options) {
     if (tracker && tracker.timer) { return; }
     tracker = trackers[account] = tracker || {step: 0, timer: null};
     var active = entries.filter(function(entry) {
-      return entry.account === account && (entry.state === 'pending' || entry.state === 'unknown') && now() - (entry.tracked || entry.created) < TRACK_WINDOW_MS;
+      return entry.account === account && !entry.receipt && (entry.state === 'pending' || entry.state === 'unknown') &&
+        now() - (entry.tracked || entry.created) < TRACK_WINDOW_MS;
     });
     if (!active.length) {
       delete trackers[account];
       return;
     }
+    var token = link.token();
     var delay = TRACK_DELAYS_MS[Math.min(tracker.step, TRACK_DELAYS_MS.length - 1)];
     ++tracker.step;
     tracker.timer = setTimer(function() {
       tracker.timer = null;
-      var value = currentSettings();
-      if (!value) { delete trackers[account]; return; }
-      options.updates.poll(value, account, function(outcome) {
-        push(consume(value, account, outcome, true));
-        if (trackers[account] === tracker) { track(account); }
+      if (!link.live(token) || trackers[account] !== tracker) { return; }
+      options.poll(account, function() {
+        if (!link.live(token) || trackers[account] !== tracker) { return; }
+        var value = currentSettings();
+        if (value) {
+          entries.filter(function(entry) {
+            return entry.account === account && !entry.receipt && (!entry.operationId || entry.state === 'unknown') && !entry.checking;
+          }).forEach(function(entry) {
+            entry.checking = true;
+            check(value, entry, function(stateChanged) {
+              entry.checking = false;
+              if (stateChanged) { deliver(entry, false); }
+            });
+          });
+        }
+        track(account);
       });
     }, delay);
   }
 
   function check(value, entry, done) {
+    var token = link.token();
+    function finish(changed) {
+      if (!link.live(token)) { return; }
+      persist();
+      done(changed);
+    }
     if (!entry.operationId) {
-      dispatch(entry, value, function() { persist(); done(); });
+      options.api.lookupSend(value, entry.account, entry.key, function(result) {
+        finish(result.ok && apply(entry, result.data.operation));
+      });
       return;
     }
     options.api.sendStatus(value, entry.account, entry.operationId, function(result) {
-      if (result.ok) { apply(entry, result.data.operation); }
-      else if (result.status === 404 && entry.state !== 'sent') {
+      var changed = false;
+      if (result.ok) { changed = apply(entry, result.data.operation); }
+      else if (result.status === 404 && entry.state !== 'sent' && entry.state !== 'unknown') {
         entry.state = 'unknown';
         entry.error = 'operation.outcome_unknown';
+        changed = true;
       }
-      persist();
-      done();
+      finish(changed);
     });
   }
 
-  function consume(value, account, outcome, background) {
+  function consume(account, events, resynced) {
     load();
     var changed = [];
-    if (outcome && outcome.ok) {
-      outcome.events.forEach(function(event) {
-        if (!event || event.type !== 'send_changed') { return; }
-        entries.forEach(function(entry) {
-          if (entry.operationId && entry.operationId === event.operation_id && apply(entry, event)) { changed.push(entry); }
-        });
+    var value = currentSettings();
+    events.forEach(function(event) {
+      if (!event || event.type !== 'send_changed') { return; }
+      entries.forEach(function(entry) {
+        if (entry.operationId && entry.operationId === event.operation_id && apply(entry, event) && changed.indexOf(entry) === -1) { changed.push(entry); }
       });
-    }
-    if (outcome && outcome.resynced) {
+    });
+    if (resynced && value) {
       entries.filter(function(entry) {
-        return entry.account === account && entry.operationId && (entry.state === 'pending' || entry.state === 'unknown') && !entry.checking;
+        return entry.account === account && !entry.receipt && (entry.state === 'pending' || entry.state === 'unknown') && !entry.checking;
       }).forEach(function(entry) {
         entry.checking = true;
-        var before = entry.state;
-        check(value, entry, function() {
+        check(value, entry, function(stateChanged) {
           entry.checking = false;
-          if (entry.state !== before) { push([record(entry, false)]); }
+          if (stateChanged) { deliver(entry, false); }
         });
       });
     }
     persist();
-    if (background) {
-      changed.forEach(function(entry) { log('send ' + entry.draftId + ' settled ' + entry.state); });
-    }
-    return changed.map(function(entry) { return record(entry, false); });
+    changed.forEach(function(entry) {
+      log('send ' + entry.draftId + ' settled ' + entry.state);
+      deliver(entry, false);
+    });
+    return changed.map(function(entry) { return {temporary: entry.temporaryId || null, message: entry.messageId || null, chat: entry.chat,
+      account: entry.account, state: entry.state}; });
   }
 
   function templates(sequence, payload) {
     var value = currentSettings();
     if (!value) { respond(sequence, protocol.result.config_missing); return; }
+    var token = link.token();
     var previewLimit = Math.max(16, Math.min(96, Number.isInteger(payload.TEXT_LIMIT) ? payload.TEXT_LIMIT : 48));
     function answer(snapshot, stale) {
-      var records = [codec.templates({revision: snapshot.revision, count: snapshot.items.length, flags: stale ? 1 : 0})];
+      var list = [codec.templates({revision: snapshot.revision, count: snapshot.items.length, flags: stale ? 1 : 0})];
       snapshot.items.forEach(function(item, index) {
-        records.push(codec.template({index: index, length: utf8Bytes(item), preview: item}, previewLimit));
+        list.push(codec.template({index: index, length: utf8Bytes(item), preview: item}, previewLimit));
       });
-      respond(sequence, protocol.result.ok, records, stale ? protocol.flag.stale : 0);
+      respond(sequence, protocol.result.ok, list, stale ? protocol.flag.stale : 0);
     }
     options.api.quickReplies(value, function(result) {
+      if (!link.live(token)) { return; }
       var cached = read(TEMPLATES_KEY);
       var usable = cached && cached.fingerprint === fingerprint(value) && Array.isArray(cached.items) ? cached : null;
       if (!result.ok || !Array.isArray(result.data.items)) {
@@ -391,16 +473,14 @@ function create(options) {
     load();
     var destination = target(payload);
     if (!destination) { options.reject(sequence, payload, ['ACCOUNT_ID', 'ENTITY_ID', 'MESSAGE_ID']); return; }
-    var source = null;
     var raw = '';
+    var value = currentSettings();
     if (Array.isArray(payload.PAYLOAD)) {
       if (payload.PAYLOAD.length === 0) { options.reject(sequence, payload, ['PAYLOAD']); return; }
       if (payload.PAYLOAD.length > MAX_DICTATION_BYTES) { respond(sequence, protocol.result.text_too_long); return; }
       raw = options.text.decodeUtf8(payload.PAYLOAD);
-      source = 'dictation';
     } else {
       var snapshot = read(TEMPLATES_KEY);
-      var value = currentSettings();
       var index = payload.TEMPLATE_INDEX;
       if (!snapshot || !value || snapshot.fingerprint !== fingerprint(value) || !Array.isArray(snapshot.items) ||
           (snapshot.revision >>> 0) !== (payload.TEMPLATES_REV >>> 0) || !Number.isInteger(index) || !snapshot.items[index]) {
@@ -408,15 +488,18 @@ function create(options) {
         return;
       }
       raw = snapshot.items[index];
-      source = 'template';
     }
     var textValue = canonical(raw);
     if (!textValue) { respond(sequence, protocol.result.protocol_error); return; }
     var id = nextDraftId();
-    var created = {id: id, account: destination.account, chat: destination.chat, reply: destination.reply, source: source,
+    var created = {id: id, account: destination.account, chat: destination.chat, reply: destination.reply,
       title: options.title(destination.account, destination.chat), text: textValue, units: textValue.length, bytes: utf8Bytes(textValue),
       tooLong: textValue.length > MAX_TEXT_UNITS, attempts: {}};
     drafts[id] = created;
+    if (value) {
+      write(DRAFT_KEY, {id: id, account: created.account, chat: created.chat, reply: created.reply, title: '', text: created.text,
+        created: now(), fingerprint: fingerprint(value)});
+    }
     var limit = Math.max(16, Math.min(8192, Number.isInteger(payload.TEXT_LIMIT) ? payload.TEXT_LIMIT : 1024));
     var shown = options.text.encode(textValue, limit);
     var parts = options.text.splitUtf8(shown.bytes, options.budget() - 16);
@@ -426,6 +509,13 @@ function create(options) {
 
   function sameTarget(found, payload) {
     return payload.ACCOUNT_ID === found.account && payload.ENTITY_ID === found.chat && (payload.MESSAGE_ID || '') === (found.reply || '');
+  }
+
+  function room() {
+    if (entries.length < ENTRY_LIMIT) { return true; }
+    var spare = entries.filter(function(entry) { return entry.receipt; }).sort(function(left, right) { return left.created - right.created; });
+    while (entries.length >= ENTRY_LIMIT && spare.length) { forget(spare.shift()); }
+    return entries.length < ENTRY_LIMIT;
   }
 
   function send(sequence, payload) {
@@ -438,19 +528,31 @@ function create(options) {
     var existing = found.attempts[attempt];
     if (existing) {
       if (existing.state === 'dispatching') { existing.waiters.push(sequence); }
-      else { respond(sequence, protocol.result.ok, [record(existing, false)], 0); }
+      else {
+        var shown = existing.state;
+        respond(sequence, protocol.result.ok, [record(existing, false)], 0, function(ok) { if (ok) { acknowledged(existing, shown); } });
+      }
       return;
     }
     if (entries.some(function(entry) { return entry.state === 'dispatching'; })) { respond(sequence, protocol.result.busy); return; }
     var value = currentSettings();
     if (!value) { respond(sequence, protocol.result.config_missing); return; }
-    var entry = {draftId: found.id, attempt: attempt, key: newKey(), operationId: null, state: 'dispatching', error: null, retryAfter: 0,
-      retryable: false, replyDropped: false, messageId: null, account: found.account, chat: found.chat, reply: found.reply,
-      title: found.title, text: found.text, created: now(), tracked: now(), fingerprint: fingerprint(value), waiters: [sequence]};
+    if (!room()) { respond(sequence, protocol.result.send_queue_full); return; }
+    var entry = {draftId: found.id, attempt: attempt, key: newKey(), operationId: null, temporaryId: null, state: 'dispatching', error: null,
+      retryAfter: 0, retryable: false, replyDropped: false, messageId: null, account: found.account, chat: found.chat, reply: found.reply,
+      title: found.title, text: found.text, created: now(), tracked: now(), fingerprint: fingerprint(value), delivered: null, receipt: false,
+      waiters: [sequence]};
     found.attempts[attempt] = entry;
     entries.push(entry);
-    persist();
+    if (!persist()) {
+      forget(entry);
+      persist();
+      respond(sequence, protocol.result.storage_unavailable);
+      return;
+    }
+    var token = link.token();
     function post() {
+      if (!link.live(token)) { return; }
       dispatch(entry, value, function(fatalCode) {
         if (fatalCode !== null) {
           var waiters = entry.waiters;
@@ -465,11 +567,8 @@ function create(options) {
         if (entry.state === 'pending' || entry.state === 'unknown') { track(entry.account); }
       });
     }
-    if (options.updates.primed(found.account)) { post(); return; }
-    options.updates.poll(value, found.account, function(outcome) {
-      push(consume(value, found.account, outcome, true));
-      post();
-    });
+    if (options.primed(found.account)) { post(); return; }
+    options.poll(found.account, function() { post(); });
   }
 
   function latest(found) {
@@ -489,9 +588,13 @@ function create(options) {
     if (entry.state === 'dispatching') { entry.waiters.push(sequence); return; }
     var value = currentSettings();
     if (!value) { respond(sequence, protocol.result.config_missing); return; }
-    if (entry.state === 'sent' || entry.state === 'failed') { respond(sequence, protocol.result.ok, [record(entry, false)], 0); return; }
+    function answer() {
+      var shown = entry.state;
+      respond(sequence, protocol.result.ok, [record(entry, false)], 0, function(ok) { if (ok) { acknowledged(entry, shown); } });
+    }
+    if (final(entry.state)) { answer(); return; }
     check(value, entry, function() {
-      respond(sequence, protocol.result.ok, [record(entry, false)], 0);
+      answer();
       if (entry.state === 'pending' || entry.state === 'unknown') {
         entry.tracked = now();
         track(entry.account);
@@ -505,39 +608,64 @@ function create(options) {
     if (found) {
       Object.keys(found.attempts).forEach(function(key) {
         var entry = found.attempts[key];
-        if (entry.state === 'failed' || entry.state === 'sent') { entry.discarded = true; forget(entry); }
+        if (final(entry.state)) { entry.receipt = true; entry.delivered = entry.state; }
       });
-      if (Object.keys(found.attempts).length === 0) { delete drafts[found.id]; }
+      if (Object.keys(found.attempts).every(function(key) { return final(found.attempts[key].state); })) {
+        delete drafts[found.id];
+        var stored = read(DRAFT_KEY);
+        if (stored && stored.id === found.id) { write(DRAFT_KEY, null); }
+      }
       persist();
     }
     respond(sequence, protocol.result.ok, [], 0);
   }
 
-  function restoredRecords() {
+  function restore() {
     load();
-    var records = [];
     entries.forEach(function(entry) {
-      if (entry.state === 'sent') { return; }
-      records.push(record(entry, true));
-      if ((entry.state === 'pending' || entry.state === 'unknown') && !trackers[entry.account]) {
+      if (entry.receipt || entry.state === 'dispatching') { return; }
+      deliver(entry, true);
+      if (entry.state === 'pending' || entry.state === 'unknown') {
         entry.tracked = now();
         track(entry.account);
       }
     });
-    return records;
   }
 
-  function reset(value) {
+  function open(account) {
     load();
-    var mark = value ? fingerprint(value) : '';
-    if (entries.length && entries[0].fingerprint === mark) { return; }
+    return entries.some(function(entry) { return entry.account === account && !entry.receipt && !final(entry.state); });
+  }
+
+  function accounts() {
+    load();
+    var found = {};
+    entries.forEach(function(entry) { if (!entry.receipt) { found[entry.account] = true; } });
+    return Object.keys(found);
+  }
+
+  function reset(value, full) {
+    load();
     Object.keys(trackers).forEach(function(account) { if (trackers[account].timer) { clearTimer(trackers[account].timer); } });
     trackers = {};
+    if (!full && value && entries.every(function(entry) { return entry.fingerprint === fingerprint(value); })) {
+      entries.forEach(function(entry) { if (!entry.receipt) { entry.restored = true; } });
+      return;
+    }
     drafts = {};
     entries = [];
     write(SENDS_KEY, null);
+    write(DRAFT_KEY, null);
     write(TEMPLATES_KEY, null);
-    options.updates.reset();
+  }
+
+  function forgetAccount(account) {
+    load();
+    entries.filter(function(entry) { return entry.account === account; }).forEach(forget);
+    Object.keys(drafts).forEach(function(id) { if (drafts[id].account === account) { delete drafts[id]; } });
+    var stored = read(DRAFT_KEY);
+    if (stored && stored.account === account) { write(DRAFT_KEY, null); }
+    persist();
   }
 
   return {
@@ -547,9 +675,12 @@ function create(options) {
     sendCheck: sendCheck,
     discard: discard,
     consume: consume,
-    restoredRecords: restoredRecords,
-    reset: reset
+    restore: restore,
+    open: open,
+    accounts: accounts,
+    reset: reset,
+    forgetAccount: forgetAccount
   };
 }
 
-module.exports = {create: create, canonical: canonical, fingerprint: fingerprint};
+module.exports = {create: create, canonical: canonical, fingerprint: fingerprint, namespace: namespace, ENTRY_LIMIT: ENTRY_LIMIT};

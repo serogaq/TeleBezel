@@ -85,6 +85,7 @@ uint32_t tb_requests_submit(TbRequestLayer *layer, const TbRequestArgs *args, ui
   }
   do { ++layer->next_sequence; } while (layer->next_sequence == 0 || layer->next_sequence > INT32_MAX || find(layer, layer->next_sequence));
   slot->active = true;
+  slot->oneway = false;
   slot->queued = false;
   slot->resend_on_timeout = resend_on_timeout;
   slot->unreachable = false;
@@ -102,6 +103,18 @@ uint32_t tb_requests_submit(TbRequestLayer *layer, const TbRequestArgs *args, ui
   attempt(layer, slot);
   layer->submitting = false;
   return slot->active && slot->sequence == sequence ? sequence : 0;
+}
+
+bool tb_requests_post(TbRequestLayer *layer, const TbRequestArgs *args, uint32_t timeout) {
+  const uint32_t sequence = tb_requests_submit(layer, args, timeout, 3, false, NULL, NULL);
+  TbRequestSlot *slot = find(layer, sequence);
+  if (slot) { slot->oneway = true; }
+  return sequence != 0;
+}
+
+void tb_requests_sent(TbRequestLayer *layer, uint32_t sequence) {
+  TbRequestSlot *slot = find(layer, sequence);
+  if (slot && slot->oneway) { complete(layer, slot, TB_OUTCOME_RESPONSE, 0); }
 }
 
 bool tb_requests_chunk(TbRequestLayer *layer, uint32_t sequence, const TbResponse *chunk) {

@@ -12,7 +12,7 @@ test -f "$pbw" || { echo "Build the app first: make app-emulator-check builds it
 rm -rf "$out"
 mkdir -p "$out"
 
-PORT="$port" MOCK_CONNECTION="connecting,updating,updating,ready" node "$root/app/tests/e2e/mock_api.js" >"$out/mock.log" 2>&1 &
+PORT="$port" MOCK_LOG_REQUESTS=1 MOCK_CONNECTION="connecting,updating,updating,ready" node "$root/app/tests/e2e/mock_api.js" >"$out/mock.log" 2>&1 &
 mock=$!
 logs=""
 serial=""
@@ -29,9 +29,8 @@ configure() {
 "$python" - "$platform" "$sdk" "$port" "$1" <<'PY'
 import dbm.dumb, json, os, sys
 platform, sdk, port, archive = sys.argv[1:5]
-directory = os.path.expanduser(f"~/Library/Application Support/Pebble SDK/{sdk}/{platform}/localstorage")
-if not os.path.isdir(os.path.dirname(directory)):
-    directory = os.path.expanduser(f"~/.pebble-sdk/{sdk}/{platform}/localstorage")
+base = os.path.expanduser("~/Library/Application Support/Pebble SDK") if sys.platform == "darwin" else os.path.expanduser("~/.pebble-sdk")
+directory = os.path.join(base, sdk, platform, "localstorage")
 os.makedirs(directory, exist_ok=True)
 store = dbm.dumb.open(os.path.join(directory, "b91f715e-af74-4a90-9df4-fda0fbcd9762"), "c")
 store["telebezel.settings.v1"] = json.dumps({"address": f"127.0.0.1:{port}", "ssl": False, "token": "tb_" + "e" * 43,
@@ -72,7 +71,7 @@ shot 13-reconnected 15
 
 kill "$mock" 2>/dev/null || true
 wait "$mock" 2>/dev/null || true
-PORT="$port" MOCK_CONNECTION="connecting" MOCK_PROXY=1 node "$root/app/tests/e2e/mock_api.js" >"$out/mock-connecting.log" 2>&1 &
+PORT="$port" MOCK_LOG_REQUESTS=1 MOCK_CONNECTION="connecting" MOCK_PROXY=1 node "$root/app/tests/e2e/mock_api.js" >"$out/mock-connecting.log" 2>&1 &
 mock=$!
 pebble kill >/dev/null 2>&1 || true
 sleep 3
@@ -87,3 +86,9 @@ serial=$!
 sleep 8; press select; shot 14-connecting-hidden-archive 3
 shot 15-cannot-connect 16
 repeat up 3; shot 16-topbar 1
+
+grep -q "/v1/telegram/accounts" "$out/mock.log" || { echo "PKJS never loaded accounts in read_path" >&2; exit 1; }
+grep -q "/chats" "$out/mock.log" || { echo "PKJS never loaded chats in read_path" >&2; exit 1; }
+grep -q "/messages" "$out/mock.log" || { echo "PKJS never loaded messages in read_path" >&2; exit 1; }
+grep -q "/v1/telegram/accounts" "$out/mock-connecting.log" || { echo "PKJS never polled connecting mock in read_path" >&2; exit 1; }
+! cmp -s "$out/01-accounts.png" "$out/04-history.png" || { echo "read_path screens did not advance past accounts" >&2; exit 1; }

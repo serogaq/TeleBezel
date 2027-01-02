@@ -287,13 +287,14 @@ test('forwarded messages name their original author and keep only declared field
     ]);
 });
 
-test('updates report the connection and whether the account goes through a proxy', function (): void {
+test('updates report the authorization generation, connection and proxy status', function (): void {
     Http::fake([
         '*' => Http::response([
             'data' => [
                 'items' => [],
                 'cursor' => 'next',
                 'has_more' => false,
+                'authorization_generation' => 7,
                 'connection' => 'connecting_to_proxy',
             ],
         ]),
@@ -301,6 +302,7 @@ test('updates report the connection and whether the account goes through a proxy
     $updates = '/v1/telegram/accounts/'.$this->account->id.'/updates';
     $this->withToken($this->token)->getJson($updates)
         ->assertOk()
+        ->assertJsonPath('data.authorization_generation', 7)
         ->assertJsonPath('data.status', [
             'connection' => 'connecting_to_proxy',
             'proxy' => false,
@@ -361,4 +363,72 @@ test('chat pages keep unmuted unread counters and the saved messages flag', func
         ])
         ->assertJsonPath('data.items.0.is_saved_messages', true)
         ->assertJsonMissingPath('data.items.0.internal');
+});
+
+test('updates have their own budget and pass the synchronisation events through', function (): void {
+    Http::fake([
+        '*' => Http::response([
+            'data' => [
+                'items' => [
+                    [
+                        'type' => 'unread_changed',
+                        'list' => 'archive',
+                        'sequence' => 4,
+                    ],
+                    [
+                        'type' => 'media_changed',
+                        'chat_id' => '42',
+                        'message_id' => '55',
+                        'index' => 1,
+                        'state' => 'ready',
+                        'sequence' => 5,
+                        'file_id' => 552,
+                    ],
+                ],
+                'cursor' => 'next',
+                'has_more' => false,
+                'connection' => 'ready',
+            ],
+        ]),
+    ]);
+    $updates = '/v1/telegram/accounts/'.$this->account->id.'/updates';
+    $this->withToken($this->token)->getJson($updates.'?types=unread,media')->assertOk()
+        ->assertJsonPath('data.events.0', [
+            'type' => 'unread_changed',
+            'list' => 'archive',
+            'sequence' => 4,
+        ])
+        ->assertJsonPath('data.events.1', [
+            'type' => 'media_changed',
+            'chat_id' => '42',
+            'message_id' => '55',
+            'index' => 1,
+            'state' => 'ready',
+            'sequence' => 5,
+        ]);
+    $this->withToken($this->token)->getJson($updates.'?types=chat')->assertOk()->assertJsonCount(0, 'data.events');
+    for ($attempt = 0; $attempt < 118; $attempt++) {
+        $this->withToken($this->token)->getJson($updates)->assertOk();
+    }
+    $this->withToken($this->token)->getJson($updates)->assertStatus(429)->assertHeader('Retry-After');
+    $this->withToken($this->token)->getJson('/v1/quick-replies')->assertOk();
+});
+
+test('history pages can be anchored on a message and messages can be read by id', function (): void {
+    Http::fake([
+        '*' => Http::response([
+            'data' => readContractRuntime([
+                'items' => [],
+                'missing' => ['71'],
+            ]),
+        ]),
+    ]);
+    $this->withToken($this->token)->getJson($this->history.'&ids=70,71,70')->assertOk()->assertJsonPath('data.missing', ['71']);
+    Http::assertSent(fn ($request): bool => str_contains($request->url(), 'ids=70%2C71') && ! str_contains($request->url(), 'ids=70%2C71%2C70'));
+    $this->withToken($this->token)->getJson($this->history.'&before_message_id=61&limit=20')->assertOk();
+    Http::assertSent(fn ($request): bool => str_contains($request->url(), 'before_message_id=61'));
+    foreach (['&ids=0', '&ids=1,2&cursor=c', '&before_message_id=61&cursor=c', '&ids=1&before_message_id=2', '&before_message_id=-1',
+        '&ids='.implode(',', range(1, 21))] as $query) {
+        $this->withToken($this->token)->getJson($this->history.$query)->assertStatus(422);
+    }
 });

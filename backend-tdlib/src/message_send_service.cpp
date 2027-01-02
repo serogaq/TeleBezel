@@ -150,7 +150,6 @@ nlohmann::json MessageSendService::operation_json(const std::string &id, const S
 void MessageSendService::publish(AccountStore &store, Account &account, const std::string &id,
                                  const SendOperation &operation) {
   auto event = operation_json(id, operation);
-  event.erase("temporary_message_id");
   event["type"] = "send_changed";
   UpdateJournal::append_event(store, account, std::move(event));
 }

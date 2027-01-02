@@ -39,7 +39,25 @@ typedef struct {
 typedef struct {
   uint8_t connection;
   uint8_t proxy;
+  uint8_t flags;
+  uint8_t code;
 } TbStatusRecord;
+
+typedef struct {
+  uint32_t instance;
+  TbSpan account;
+  uint8_t view;
+  uint8_t list;
+  TbSpan chat;
+} TbBatchRecord;
+
+typedef struct {
+  uint8_t view;
+  uint8_t reason;
+  TbSpan chat;
+  TbSpan message;
+  uint8_t index;
+} TbInvalidateRecord;
 
 typedef struct {
   TbSpan id;
@@ -138,6 +156,10 @@ extern const uint8_t tb_layout_draft[];
 extern const uint8_t tb_layout_send_state[];
 extern const uint8_t tb_layout_media_info[];
 extern const uint8_t tb_layout_media_data[];
+extern const uint8_t tb_layout_batch[];
+extern const uint8_t tb_layout_chat_at[];
+extern const uint8_t tb_layout_remove[];
+extern const uint8_t tb_layout_invalidate[];
 
 void tb_cursor_init(TbCursor *cursor, const uint8_t *data, uint16_t length);
 bool tb_codec_next(TbCursor *cursor, uint8_t *type, TbCursor *body);
@@ -156,3 +178,7 @@ bool tb_codec_decode(TbCursor *body, const uint8_t *layout, void *out);
 #define tb_codec_send_state(body, out) tb_codec_decode((body), tb_layout_send_state, (TbSendStateRecord *)(out))
 #define tb_codec_media_info(body, out) tb_codec_decode((body), tb_layout_media_info, (TbMediaInfoRecord *)(out))
 #define tb_codec_media_data(body, out) tb_codec_decode((body), tb_layout_media_data, (TbMediaDataRecord *)(out))
+#define tb_codec_batch(body, out) tb_codec_decode((body), tb_layout_batch, (TbBatchRecord *)(out))
+#define tb_codec_chat_at(body, out) tb_codec_decode((body), tb_layout_chat_at, (uint16_t *)(out))
+#define tb_codec_remove(body, out) tb_codec_decode((body), tb_layout_remove, (TbSpan *)(out))
+#define tb_codec_invalidate(body, out) tb_codec_decode((body), tb_layout_invalidate, (TbInvalidateRecord *)(out))

@@ -3,7 +3,8 @@
 A Telegram client for the watch: choose an account, open the main or archive
 chat list, read a conversation, load older messages, open a message in full and
 reply with Pebble Dictation or a quick reply, and look at photos, albums and
-channel posts. Near-realtime delivery is a later stage.
+channel posts. While the app is open, chat lists, chats, the reader and photos
+follow Telegram by themselves (Stage 6 sync, see `../docs/protocol.md`).
 
 Run `npm ci`, `npm test`, and `pebble build` from this directory.
 
@@ -16,9 +17,11 @@ pebble install --phone <ip>           # install to a paired phone
 ```
 
 From the repository root, `make app-emulator-check PLATFORM=emery` (or
-`gabbro`) builds the app with `TB_DIAG=1`, walks the read path and the send path
+`gabbro`) builds the app with `TB_DIAG=1`, walks the read path, the send path
 (quick reply, reply, a late result, dictation cancelled, a refused send, pull in
-history) in QEMU against `tests/e2e/mock_api.js` and saves screenshots under
+history), the media path (photo, album, spoiler, carousel), and the sync path
+(live list/history/reader/media updates and reconnects) in QEMU against
+`tests/e2e/mock_api.js` and saves screenshots under
 `build/emulator/<platform>/`. It then writes `diag-summary.json` and fails on a
 stack overflow or app fault, on free heap below the floor, or on stack depth
 above the baseline in `tests/emulator/diag-baseline.json`. Run `make app-build`
@@ -67,15 +70,18 @@ ready default account, the app opens its chats directly.
   phone); the last row loads more chats. To refresh, pull the list down from
   the top on a touch watch, or press Up twice quickly at the top of the list:
   one press fills the circle under the top bar halfway and lets it fade, two
-  presses fill it and refresh. A long Select also refreshes. While Telegram is
-  connecting or updating the watch polls the status for a short while, see
-  `../docs/protocol.md`.
+  presses fill it and refresh. A long Select also refreshes. Titles, previews,
+  counters and order update by themselves; the selection stays on its chat.
+  While Telegram is connecting or updating for too long the list explains it,
+  and a warning icon in the top bar means the screen is not confirmed fresh.
 - History: oldest at the top, newest at the bottom. The top row loads earlier
   messages and states when the start of the history was reached; below the
   messages is the Write row. To refresh, pull up past the bottom on a touch
   watch or press Down twice quickly on the last row. A status row appears
   above Write only while there is something to report: updating, an update
-  error, Telegram connecting, or newer messages that need a reload. Select on a message opens
+  error, Telegram connecting, or "New messages" when newer ones arrived while
+  you read further up. At the end of the chat new messages are appended and
+  followed; edits and deletions apply in place. Select on a message opens
   the reader; a long Select opens its menu: Reply, Open, and Retry sending for
   the last message this watch could not send. Tapping a message opens it, a
   long tap opens its menu. Pending and failed own messages carry a clock or
@@ -98,14 +104,18 @@ ready default account, the app opens its chats directly.
   the same way as albums. History rows name albums
   (`[Album 3] caption`), spoilers and disappearing photos, and a message's long
   Select menu also offers View photo. In a channel a post is signed by its
-  author instead of repeating the channel name.
+  author instead of repeating the channel name. The text never changes under
+  the reader: an edit elsewhere shows "Message edited" next to the date and at
+  the end, and Reload in the menu shows the new text; a deletion shows "Message
+  deleted".
 - Photo viewer: the image fills the screen, fitted by the server and centred
   (on gabbro the circle cuts the corners). Up and Down, or vertical swipes, go
   to the previous and next album item; `2/3` shows briefly. Select or a tap
   reveals a spoiler; a long Select, a long tap or a right-to-left swipe opens
   the menu (Retry after an error, Show spoiler, Back to text); Back or a
   left-to-right swipe returns to the reader at the same place. Rows appear as
-  they arrive.
+  they arrive. A replaced attachment hides the old image and shows "Photo
+  changed"; Select loads the new one.
 - Write and Reply: the first screen offers Dictate and the quick replies from
   `/settings` (marked when they may be outdated). The chosen text opens a review
   page with the target chat and reply, the length and the hints: Select sends,
@@ -136,9 +146,11 @@ sizes and text budgets live at the top of `src/c/main.c`.
 
 ## Memory rules
 
-The loader stores the static footprint (`.text + .data + .bss`) in a 16-bit
-field, so it can never exceed 64 KiB on any platform, even though emery and
-gabbro have 128 KB of app RAM. The heap is plentiful, the static image is not.
+Pebble SDK 4.44 widens `PebbleProcessInfo.virtual_size` (`.text + .data + .bss`)
+to 24 bits, lifting the old 64 KiB `uint16` header limit, but emery and gabbro
+still share 128 KB of app RAM between the static image and the heap. Keeping the
+static footprint under the 58 KiB budget preserves gabbro's 16 KiB heap floor
+for images and screen state, so the heap remains the place for long-lived data.
 
 - Long-lived state lives on the heap. `main.c` allocates one `TbApp` with every
   controller and window; controllers allocate their own buffers at init. Static
@@ -162,8 +174,9 @@ gabbro have 128 KB of app RAM. The heap is plentiful, the static image is not.
   `pebble-app.bin` and fails above 58 KiB and above the stage budget in
   `../tests/size-budget.json` (separate values for the `TB_DIAG=1` build); raise
   that file only on purpose. `make app-size` prints the footprint, the room
-  left and the largest functions. Stage 5 uses 52,536 B (emery) and 54,696 B
-  (gabbro) in release, 54,240 B and 56,408 B with diagnostics.
+  left and the largest functions. Stage 6 uses 54,940 B (emery) and 57,140 B
+  (gabbro) in release, 56,652 B and 58,848 B with diagnostics (budgets 57,344
+  and 58,880 B; Stage 5 was 52,536, 54,696, 54,240 and 56,408 B).
 - Size rules: new AppMessage records are layouts in the table-driven codec
   (`codec.c`), not new parsers; labels are looked up in the string table in
   protocol order, not in `switch` statements; no floating point on the watch;

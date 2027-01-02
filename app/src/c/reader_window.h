@@ -39,6 +39,7 @@ typedef struct {
   char media_text[96];
   char *fallback;
   TbTouch touch;
+  const char *notice;
   bool focused;
 } TbReaderWindow;
 
@@ -47,3 +48,4 @@ void tb_reader_window_init(TbReaderWindow *view, TbMessageText *text, TbMessageT
 void tb_reader_window_deinit(TbReaderWindow *view);
 void tb_reader_window_show(TbReaderWindow *view, const TbMessage *message, const char *sender, const char *forward);
 void tb_reader_window_reload(TbReaderWindow *view);
+void tb_reader_window_notice(TbReaderWindow *view, const char *notice);

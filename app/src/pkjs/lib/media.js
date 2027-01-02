@@ -112,27 +112,43 @@ function createCache(limit) {
       while (entries.length > (limit || CACHE_LIMIT)) { entries.shift(); }
     },
     clear: function() { entries = []; },
+    drop: function(key) { entries = entries.filter(function(existing) { return existing.key !== key; }); },
+    forget: function(prefix) { entries = entries.filter(function(existing) { return existing.key.indexOf(prefix) !== 0; }); },
     size: function() { return entries.length; }
   };
 }
 
-function chunks(codec, info, bytes, offset, budget) {
-  var messages = [];
+function stream(codec, info, bytes, offset, budget) {
   var infoRecord = codec.mediaInfo(info);
+  var firstRoom = Math.max(0, budget - infoRecord.length - 7);
+  var room = Math.max(1, budget - 7);
+  var rest = Math.max(0, bytes.length - offset - firstRoom);
+  var total = 1 + (firstRoom > 0 ? Math.ceil(rest / room) : 0);
   var position = offset;
-  var first = true;
-  while (first || position < bytes.length) {
-    var room = budget - (first ? infoRecord.length : 0) - 7;
-    var slice = bytes.slice(position, position + Math.max(0, room));
-    var payload = first ? infoRecord.slice() : [];
-    if (slice.length > 0) { payload = payload.concat(codec.mediaData(position, slice)); }
-    messages.push(payload);
-    position += slice.length;
-    first = false;
-    if (room <= 0) { break; }
-  }
+  var produced = 0;
+  return {
+    total: total,
+    next: function() {
+      if (produced >= total) { return null; }
+      var first = produced === 0;
+      var size = first ? firstRoom : room;
+      var slice = bytes.slice(position, position + size);
+      var payload = first ? infoRecord.slice() : [];
+      if (slice.length > 0) { payload = payload.concat(codec.mediaData(position, slice)); }
+      position += slice.length;
+      ++produced;
+      return payload;
+    }
+  };
+}
+
+function chunks(codec, info, bytes, offset, budget) {
+  var source = stream(codec, info, bytes, offset, budget);
+  var messages = [];
+  for (var payload = source.next(); payload; payload = source.next()) { messages.push(payload); }
   return messages;
 }
 
 module.exports = {decodeBase64: decodeBase64, albumKey: albumKey, parseSpec: parseSpec, flags: flags, group: group, inner: inner, createCache: createCache, chunks: chunks,
+  stream: stream,
   CACHE_LIMIT: CACHE_LIMIT};

@@ -41,7 +41,27 @@ int main(void) {
   body = single(tb_vector_status, sizeof(tb_vector_status), TB_RECORD_STATUS);
   TbStatusRecord status;
   assert(tb_codec_status(&body, &status));
-  assert(status.connection == TB_CONNECTION_READY && status.proxy == 0);
+  assert(status.connection == TB_CONNECTION_READY && status.proxy == 0 && status.flags == TB_STATUS_FLAG_STALE && status.code == 3);
+
+  body = single(tb_vector_batch, sizeof(tb_vector_batch), TB_RECORD_BATCH);
+  TbBatchRecord batch;
+  assert(tb_codec_batch(&body, &batch));
+  assert(batch.instance == 3000000001u && equals(batch.account, "00112233-4455-4677-8899-aabbccddeeff") && batch.view == TB_VIEW_HISTORY);
+  assert(batch.list == TB_LIST_ARCHIVE && equals(batch.chat, "-1009007199254740993"));
+
+  body = single(tb_vector_chat_at, sizeof(tb_vector_chat_at), TB_RECORD_CHAT_AT);
+  uint16_t position = 0;
+  assert(tb_codec_chat_at(&body, &position) && position == 17);
+
+  body = single(tb_vector_remove, sizeof(tb_vector_remove), TB_RECORD_REMOVE);
+  TbSpan removed;
+  assert(tb_codec_remove(&body, &removed) && equals(removed, "9007199254740993"));
+
+  body = single(tb_vector_invalidate, sizeof(tb_vector_invalidate), TB_RECORD_INVALIDATE);
+  TbInvalidateRecord invalidate;
+  assert(tb_codec_invalidate(&body, &invalidate));
+  assert(invalidate.view == TB_VIEW_MEDIA && invalidate.reason == TB_INVALIDATE_CHANGED && equals(invalidate.chat, "42"));
+  assert(equals(invalidate.message, "69") && invalidate.index == 2);
 
   body = single(tb_vector_chat, sizeof(tb_vector_chat), TB_RECORD_CHAT);
   TbChatRecord chat;

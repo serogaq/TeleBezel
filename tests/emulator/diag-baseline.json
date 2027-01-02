@@ -2,7 +2,7 @@
   "heap_floor": 16384,
   "stack_growth": 1.25,
   "platforms": {
-    "emery": {"stack_depth": 1024, "heap_min_measured": 22224},
-    "gabbro": {"stack_depth": 1024, "heap_min_measured": 18072}
+    "emery": {"stack_depth": 1024, "heap_min_measured": 19364},
+    "gabbro": {"stack_depth": 1024, "heap_min_measured": 16864}
   }
 }

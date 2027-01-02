@@ -1,3 +1,4 @@
+#include "app.h"
 #include "reader_window.h"
 #include <stdlib.h>
 #include <string.h>
@@ -51,8 +52,8 @@ static void compose(TbReaderWindow *view) {
     snprintf(view->media_text + used, sizeof(view->media_text) - used, " [%s]", status);
   }
   snprintf(view->header_text, sizeof(view->header_text), "%s%s%s%s%s %s%s%s%s%s", view->sender, view->sender[0] ? "\n" : "", forward,
-           *forward ? "\n" : "", day, stamp, (message->flags & TB_MESSAGE_FLAG_EDITED) ? " · " : "",
-           (message->flags & TB_MESSAGE_FLAG_EDITED) ? strings->edited : "", *label ? "\n" : "", label);
+           *forward ? "\n" : "", day, stamp, view->notice || (message->flags & TB_MESSAGE_FLAG_EDITED) ? " · " : "",
+           view->notice ? view->notice : (message->flags & TB_MESSAGE_FLAG_EDITED) ? strings->edited : "", *label ? "\n" : "", label);
   view->quote_label_text[0] = '\0';
   if (view->reply[0] || view->reply_sender[0]) {
     snprintf(view->quote_label_text, sizeof(view->quote_label_text), "%s%s%s", strings->in_reply_to, view->reply_sender[0] ? " " : "",
@@ -60,7 +61,9 @@ static void compose(TbReaderWindow *view) {
   }
   view->footer_text[0] = '\0';
   const TbMessageText *text = view->text;
-  if (!text->loading && text->error != TB_ERROR_NONE) {
+  if (view->notice) {
+    snprintf(view->footer_text, sizeof(view->footer_text), "%s", view->notice);
+  } else if (!text->loading && text->error != TB_ERROR_NONE) {
     snprintf(view->footer_text, sizeof(view->footer_text), "%s. %s", tb_error_text(strings, text->error),
              view->fallback && *view->fallback ? strings->preview_only : strings->menu_hint);
   } else if (!text->loading && text->truncated) {
@@ -114,6 +117,7 @@ static void draw_box(Layer *layer, GContext *ctx) {
 
 static void offset_changed(ScrollLayer *scroll, void *context) {
   (void)scroll;
+  tb_app_activity();
   refocus(context);
 }
 
@@ -219,6 +223,7 @@ static void window_load(Window *window) {
 static void window_appear(Window *window) {
   TbReaderWindow *view = window_get_user_data(window);
   tb_touch_attach(&view->touch);
+  tb_app_appeared();
 }
 
 static void window_disappear(Window *window) {
@@ -272,7 +277,10 @@ void tb_reader_window_deinit(TbReaderWindow *view) {
   view->window = NULL;
 }
 
+void tb_reader_window_notice(TbReaderWindow *view, const char *notice) { view->notice = notice; }
+
 void tb_reader_window_show(TbReaderWindow *view, const TbMessage *message, const char *sender, const char *forward) {
+  view->notice = NULL;
   free(view->fallback);
   view->fallback = NULL;
   view->message = *message;

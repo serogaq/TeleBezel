@@ -1,12 +1,14 @@
 # TeleBezel
 
-TeleBezel is a modern Pebble Telegram client. This repository contains the
-Stage 2 phone-managed, multi-account backend: owner-issued device tokens, durable
-configuration and reconciliation, chat/history reads, and a replayable update
-journal. Sending messages and a complete watch-side Telegram UI remain outside
-this stage. Remote
-CI, cross-architecture release, RePebble staging, and physical-watch acceptance
-remain deployment gates rather than claims established by local tests.
+TeleBezel is a modern Pebble Telegram client for `emery` and `gabbro`. Through
+Stage 6, this repository includes the watch client (account switching, main and
+archive chat lists, paged history, full-text reader, dictation and quick-reply
+sends, watch-fitted photos and albums, and near-realtime sync while open) and
+the multi-account backend (`backend-api`, `backend-tdlib`, and `backend-media`)
+with owner-issued device tokens, durable configuration and reconciliation, and a
+replayable update journal. Remote CI, cross-architecture release, RePebble
+staging, and physical-watch acceptance remain deployment gates rather than
+claims established by local tests.
 
 ```text
 Pebble C app ⇄ PebbleKit JS ⇄ backend-api ⇄ backend-tdlib ⇄ TDLib

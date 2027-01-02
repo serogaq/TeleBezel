@@ -1,12 +1,19 @@
 <?php
 
+use App\Cache\MediaCacheKeys;
+use App\Contracts\MediaRenderer;
+use App\Contracts\MonotonicClock;
 use App\Contracts\RenditionStore;
+use App\Data\MediaSpec;
 use App\Enums\AccountLifecycle;
 use App\Enums\TokenType;
+use App\Models\AccessToken;
 use App\Models\TelegramAccount;
 use App\Services\TelegramAccountService;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Tests\Fakes\FakeMonotonicClock;
 
 beforeEach(function (): void {
     $this->cache = sys_get_temp_dir().'/telebezel-media-'.bin2hex(random_bytes(4));
@@ -98,11 +105,70 @@ test('a photo is downloaded, prepared once and then served from the cache', func
         ->assertHeader('Cache-Control', 'no-store, private');
     expect(base64_decode($response->json('data.rendition.bytes_base64')))->toBe($this->rendition);
     expect($response->json('data'))->not->toHaveKeys(['fence', 'source']);
-    expect(count($this->tdlibCalls))->toBe(2);
-    $this->withToken($this->device)->getJson($this->url)->assertOk()->assertJsonPath('data.state', 'ready');
     expect(count($this->tdlibCalls))->toBe(3);
+    $this->withToken($this->device)->getJson($this->url)->assertOk()->assertJsonPath('data.state', 'ready');
+    expect(count($this->tdlibCalls))->toBe(4);
     expect(array_filter($this->tdlibCalls, fn (string $url): bool => str_contains($url, 'bytes=1')))->toHaveCount(1);
-    Http::assertSentCount(4);
+    Http::assertSentCount(5);
+});
+
+test('a changed ready descriptor asks the watch to retry', function (int $changeOnCall, array $change): void {
+    $tdlibCalls = 0;
+    Http::fake(function (Request $request) use (&$tdlibCalls, $changeOnCall, $change) {
+        if (str_starts_with($request->url(), 'http://tdlib.test')) {
+            return Http::response([
+                'data' => mediaDescriptor('ready', [
+                    'bytes_base64' => base64_encode('jpeg'),
+                    ...(++$tdlibCalls === $changeOnCall ? $change : []),
+                ]),
+            ]);
+        }
+
+        return Http::response($this->rendition, 200);
+    });
+    $this->withToken($this->device)->getJson($this->url)->assertOk()
+        ->assertJsonPath('data.state', 'preparing')->assertJsonPath('data.retry_after', 1)
+        ->assertJsonMissingPath('data.rendition');
+    expect($tdlibCalls)->toBe($changeOnCall);
+    expect(glob($this->cache.'/*/*.tbi'))->toBe([]);
+    if ($changeOnCall === 2) {
+        Http::assertNotSent(fn (Request $request): bool => str_starts_with($request->url(), 'http://media.test'));
+    }
+})->with([
+    'album item changes before download' => [
+        2, [
+            'item_message_id' => '56',
+        ]],
+    'source changes before download' => [
+        2, [
+            'source' => [
+                'unique_id' => 'replacement',
+            ],
+        ]],
+    'TDLib authorization generation changes after render' => [
+        3, [
+            'fence' => [
+                'storage_generation' => 'g',
+                'authorization_generation' => 2,
+                'runtime_epoch' => 'epoch',
+            ],
+        ]],
+    'album item changes after render' => [
+        3, [
+            'item_message_id' => '56',
+        ]],
+]);
+
+test('a rendition filled between the first cache lookup and the single lock is reused', function (): void {
+    fakeMedia($this, mediaDescriptor('ready'), Http::response($this->rendition, 200));
+    $store = $this->mock(RenditionStore::class);
+    $store->shouldReceive('get')->with($this->account->id, Mockery::type('string'))->twice()
+        ->andReturn(null, $this->rendition);
+    $store->shouldNotReceive('put');
+    $this->withToken($this->device)->getJson($this->url)->assertOk()
+        ->assertJsonPath('data.state', 'ready')
+        ->assertJsonPath('data.rendition.bytes_base64', base64_encode($this->rendition));
+    Http::assertSentCount(1);
 });
 
 test('waiting states pass through without calling the media service', function (): void {
@@ -196,3 +262,100 @@ test('the rendition cache is bounded by size and evicts the least recently used'
     expect($store->get($this->account->id, str_repeat('1', 64)))->toBeNull();
     expect($store->get($this->account->id, str_repeat('2', 64)))->toBe('123456');
 });
+
+test('a known variant is confirmed without bytes after the session is checked', function (): void {
+    fakeMedia($this, mediaDescriptor('ready'), Http::response($this->rendition, 200));
+    $first = $this->withToken($this->device)->getJson($this->url)->assertOk();
+    $variant = $first->json('data.variant');
+    expect($variant)->toMatch('/\A[0-9a-f]{64}\z/');
+    $calls = count($this->tdlibCalls);
+    $this->withToken($this->device)->getJson($this->url.'&known_variant='.$variant)->assertOk()
+        ->assertJsonPath('data.state', 'ready')->assertJsonPath('data.unchanged', true)->assertJsonPath('data.variant', $variant)
+        ->assertJsonMissingPath('data.rendition');
+    expect(count($this->tdlibCalls))->toBe($calls + 1);
+    fakeMedia($this, mediaDescriptor('ready', [
+        'source' => [
+            'kind' => 'photo',
+            'width' => 320,
+            'height' => 240,
+            'size' => 4,
+            'unique_id' => 'unique-replaced',
+        ],
+    ]), Http::response($this->rendition, 200));
+    $changed = $this->withToken($this->device)->getJson($this->url.'&known_variant='.$variant)->assertOk()
+        ->assertJsonMissingPath('data.unchanged');
+    expect($changed->json('data.variant'))->not->toBe($variant)
+        ->and($changed->json('data.rendition.bytes_base64'))->not->toBeNull();
+    $this->withToken($this->device)->getJson($this->url.'&known_variant=nothex')->assertStatus(422);
+});
+
+test('only one image is prepared at a time and a busy slot answers preparing', function (): void {
+    fakeMedia($this, mediaDescriptor('ready'), Http::response($this->rendition, 200));
+    $slot = Cache::lock(MediaCacheKeys::slot(), 15);
+    expect($slot->get())->toBeTrue();
+    $this->withToken($this->device)->getJson($this->url)->assertOk()->assertJsonPath('data.state', 'preparing')
+        ->assertJsonPath('data.retry_after', 1)->assertJsonMissingPath('data.rendition');
+    $slot->release();
+    $variant = $this->withToken($this->device)->getJson($this->url.'&known_variant='.str_repeat('0', 64))->json('data.variant');
+    app(RenditionStore::class)->forgetAccount($this->account->id);
+    $single = Cache::lock(MediaCacheKeys::render($variant), 15);
+    expect($single->get())->toBeTrue();
+    $this->withToken($this->device)->getJson($this->url)->assertOk()->assertJsonPath('data.state', 'preparing');
+    $single->release();
+    $this->withToken($this->device)->getJson($this->url)->assertOk()->assertJsonPath('data.state', 'ready');
+});
+
+test('a slow preparation stops at the deadline instead of holding the worker', function (): void {
+    $clock = new FakeMonotonicClock;
+    $this->app->instance(MonotonicClock::class, $clock);
+    fakeMedia($this, mediaDescriptor('ready'), Http::response($this->rendition, 200));
+    Http::fake(function (Request $request) use ($clock) {
+        $clock->advanceSeconds(12);
+
+        return Http::response([
+            'data' => mediaDescriptor('ready'),
+        ]);
+    });
+    $this->withToken($this->device)->getJson($this->url)->assertOk()->assertJsonPath('data.state', 'preparing');
+    Http::assertSentCount(1);
+});
+
+test('a token revoked while the image was prepared gets nothing', function (): void {
+    $issued = issueTestToken(TokenType::Device);
+    fakeMedia($this, mediaDescriptor('ready'), Http::response($this->rendition, 200));
+    $this->app->bind(MediaRenderer::class, fn () => new class($issued['id']) implements MediaRenderer
+    {
+        public function __construct(private string $token) {}
+
+        public function render(string $source, MediaSpec $spec, string $requestId, float $timeout = 5.0): string
+        {
+            AccessToken::query()->whereKey($this->token)->update([
+                'revoked_at' => now(),
+            ]);
+
+            return (string) file_get_contents(base_path('../tests/contracts/media/rect_p4.tbi'));
+        }
+    });
+    $this->withToken($issued['token'])->getJson($this->url)->assertUnauthorized();
+    expect(glob($this->cache.'/*/*.tbi'))->toBe([]);
+});
+
+test('an account that changes while the image is rendered does not get a cached rendition', function (array $change): void {
+    fakeMedia($this, mediaDescriptor('ready'), null);
+    $renderer = $this->mock(MediaRenderer::class);
+    $renderer->shouldReceive('render')->once()->andReturnUsing(function () use ($change): string {
+        $this->account->update($change);
+
+        return $this->rendition;
+    });
+    $this->withToken($this->device)->getJson($this->url)->assertStatus(409)
+        ->assertJsonPath('error.code', 'authorization.invalid_state');
+    expect(glob($this->cache.'/*/*.tbi'))->toBe([]);
+})->with([
+    'logout starts' => [[
+        'lifecycle' => AccountLifecycle::LogoutPending,
+    ]],
+    'session generation changes' => [[
+        'authorization_generation' => 2,
+    ]],
+]);

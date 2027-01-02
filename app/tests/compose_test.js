@@ -3,14 +3,9 @@ var assert = require('assert');
 var protocol = require('../src/pkjs/lib/protocol.generated');
 var settings = require('../src/pkjs/lib/settings');
 var text = require('../src/pkjs/lib/text');
-var codecFactory = require('../src/pkjs/lib/codec');
-var leasesFactory = require('../src/pkjs/lib/leases');
-var transportFactory = require('../src/pkjs/lib/transport');
-var readerFactory = require('../src/pkjs/lib/reader');
 var compose = require('../src/pkjs/lib/compose');
 var apiModule = require('../src/pkjs/lib/api');
-var collect = require('./helpers/decode').collect;
-var decode = require('./helpers/decode').decode;
+var stackFactory = require('./helpers/stack');
 
 var ACCOUNT = '00112233-4455-4677-8899-aabbccddeeff';
 var CHAT = '-1009007199254740993';
@@ -18,60 +13,21 @@ var R = protocol.request;
 var TOKEN = 'tb_' + new Array(44).join('a');
 
 function harness(shared) {
-  var memory = shared || {};
-  var storage = {getItem: function(key) { return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : null; },
-    setItem: function(key, value) { memory[key] = String(value); }, removeItem: function(key) { delete memory[key]; }};
-  if (!shared) { settings.save(storage, {address: 'tg.example:443', ssl: true, token: TOKEN}); }
-  var messages = [];
+  var storage = shared ? shared.storage : undefined;
   var logs = [];
-  var calls = [];
-  var clock = {now: 1000, timers: []};
-  var pebble = {sendAppMessage: function(message, success) { messages.push(message); success(); }};
-  function api(name) {
-    return function() {
-      var args = Array.prototype.slice.call(arguments);
-      var call = {name: name, args: args, callback: args[args.length - 1]};
-      calls.push(call);
-      return {abort: function() {}};
-    };
-  }
-  var names = ['preferences', 'accounts', 'chats', 'history', 'updates', 'message', 'releaseInterest', 'updatePreferences', 'quickReplies',
-    'sendMessage', 'sendStatus'];
-  var fakeApi = {};
-  names.forEach(function(name) { fakeApi[name] = api(name); });
-  var reader = readerFactory.create({api: fakeApi, settings: settings, storage: storage, protocol: protocol, codec: codecFactory.create(protocol),
-    text: text, transport: transportFactory.create(pebble), leases: leasesFactory.create(storage, function() { return 0.5; }),
-    now: function() { return clock.now; }, random: function() { return 0.25; }, log: function(line) { logs.push(line); },
-    setTimeout: function(callback, delay) { var timer = {callback: callback, at: clock.now + delay}; clock.timers.push(timer); return timer; },
-    clearTimeout: function(timer) { clock.timers = clock.timers.filter(function(item) { return item !== timer; }); }});
-  reader.setInboxSize(2048);
+  var stack = stackFactory.create({storage: storage, inbox: 2048, log: function(line) { logs.push(line); }});
+  if (!shared) { settings.save(stack.storage, {address: 'tg.example:443', ssl: true, token: TOKEN}); }
   var sequence = 0;
-  return {
-    reader: reader, calls: calls, messages: messages, logs: logs, memory: memory, storage: storage,
-    request: function(payload) { payload.REQUEST_SEQ = ++sequence; reader.handle(payload); return sequence; },
-    named: function(name) { return calls.filter(function(call) { return call.name === name; }); },
-    reply: function(name, result) {
-      var matching = calls.filter(function(call) { return call.name === name && !call.answered; });
-      var call = matching[0];
-      call.answered = true;
-      call.callback(result);
-      return call;
-    },
-    advance: function(ms) {
-      clock.now += ms;
-      var due = clock.timers.filter(function(timer) { return timer.at <= clock.now; });
-      clock.timers = clock.timers.filter(function(timer) { return timer.at > clock.now; });
-      due.forEach(function(timer) { timer.callback(); });
-    },
-    response: function(id) { return collect(protocol, messages, id); },
-    pushed: function() {
-      var records = [];
-      messages.filter(function(message) { return message.RESPONSE_KIND === protocol.response.push; }).forEach(function(message) {
-        records = records.concat(decode(protocol, message.PAYLOAD));
-      });
-      return records;
-    }
+  stack.logs = logs;
+  stack.memory = stack.storage.memory;
+  stack.request = function(payload) { payload.REQUEST_SEQ = ++sequence; stack.reader.handle(payload); return sequence; };
+  stack.reply = function(name, result) { return stack.answer(name, result); };
+  stack.pushed = function() {
+    var found = [];
+    stack.batches().forEach(function(batch) { found = found.concat(batch.records.filter(function(item) { return item.type !== 'batch'; })); });
+    return found;
   };
+  return stack;
 }
 function ok(data) { return {ok: true, status: 200, data: data}; }
 function failure(status, code, retryAfter) {
@@ -133,7 +89,10 @@ sending.reply('sendMessage', operation('sent'));
   assert.strictEqual(state.message, '900');
   assert.strictEqual(state.draftId, draftId);
 });
-assert.strictEqual(sending.memory['telebezel-sends'], undefined, 'a sent message leaves nothing behind');
+var receipts = JSON.parse(sending.memory['telebezel-sends']);
+assert.strictEqual(receipts.length, 1, 'a delivered result is kept as a receipt');
+assert.deepStrictEqual([receipts[0].receipt, receipts[0].text, receipts[0].title, receipts[0].state, receipts[0].delivered], [true, '', '', 'sent', 'sent'],
+  'a receipt keeps no message text');
 var wrong = sending.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: '42', MESSAGE_ID: '55', DRAFT_ID: draftId, ATTEMPT: 1});
 assert.strictEqual(sending.response(wrong).code, protocol.result.protocol_error, 'a send aimed elsewhere than the draft is refused');
 assert.ok(sending.logs.join('\n').indexOf('Привет') === -1, 'message text never reaches the log');
@@ -154,9 +113,14 @@ var unknown = lost.response(lostSend).records[0];
 assert.strictEqual(unknown.state, protocol.send_state.unknown);
 assert.strictEqual(unknown.code, protocol.result.send_unknown);
 var checking = lost.request({REQUEST_KIND: R.send_check, DRAFT_ID: lostDraft});
-assert.strictEqual(lost.named('sendMessage')[3].args[4], keys[0], 'checking an answer that never came repeats the same key');
-lost.reply('sendMessage', operation('sent'));
-assert.strictEqual(lost.response(checking).records[0].state, protocol.send_state.sent);
+assert.strictEqual(lost.named('sendMessage').length, 3, 'checking an unknown result never posts again');
+assert.deepStrictEqual(lost.named('lookupSend')[0].args.slice(1, 3), [ACCOUNT, keys[0]], 'a send without an operation is looked up by its key');
+lost.reply('lookupSend', failure(404, 'operation.not_found'));
+assert.strictEqual(lost.response(checking).records[0].state, protocol.send_state.unknown, 'not found resolves nothing');
+var checkingAgain = lost.request({REQUEST_KIND: R.send_check, DRAFT_ID: lostDraft});
+lost.reply('lookupSend', operation('sent'));
+assert.strictEqual(lost.response(checkingAgain).records[0].state, protocol.send_state.sent);
+assert.strictEqual(lost.named('sendMessage').length, 3);
 
 var refused = harness();
 var refusedDraft = draftFrom(refused, 'No rights').records[0].id;
@@ -183,21 +147,28 @@ var gone = refused.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID
 assert.strictEqual(refused.response(gone).code, protocol.result.draft_lost);
 
 var later = harness();
+later.hello(0, 0);
 var laterDraft = draftFrom(later, 'Late result').records[0].id;
 var laterSend = later.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: laterDraft, ATTEMPT: 0});
 primed(later);
-later.reply('sendMessage', operation('pending'));
+later.reply('sendMessage', operation('pending', {temporary_message_id: '1000000'}));
 assert.strictEqual(later.response(laterSend).records[0].state, protocol.send_state.pending);
 var busyDraft = draftFrom(later, 'Second').records[0].id;
 later.advance(2000);
 var poll = later.named('updates')[1];
-assert.deepStrictEqual(poll.args[2], {cursor: 'c0', types: 'send,connection'}, 'tracking reuses the cursor taken before sending');
-later.reply('updates', ok({events: [{type: 'send_changed', sequence: 3, operation_id: 'op-1', chat_id: CHAT, message_id: '901', state: 'sent',
-  retryable: false, reply_dropped: true, error: null}], cursor: 'c1', has_more: false, status: {connection: 'ready', proxy: false}}));
+assert.deepStrictEqual(poll.args[2], {cursor: 'c0'}, 'tracking reuses the cursor taken before sending');
+later.reply('updates', ok({events: [{type: 'send_changed', sequence: 3, operation_id: 'op-1', chat_id: CHAT, message_id: '901', temporary_message_id: '1000000',
+  state: 'sent', retryable: false, reply_dropped: true, error: null}], cursor: 'c1', has_more: false, status: {connection: 'ready', proxy: false}}));
 var pushed = later.pushed();
 assert.strictEqual(pushed.length, 1);
 assert.deepStrictEqual([pushed[0].type, pushed[0].state, pushed[0].message, pushed[0].flags & protocol.send_flag.reply_dropped],
   ['send_state', protocol.send_state.sent, '901', protocol.send_flag.reply_dropped]);
+var beforeAck = JSON.parse(later.memory['telebezel-sends']).filter(function(entry) { return entry.draftId === laterDraft; })[0];
+assert.strictEqual(beforeAck.receipt, false, 'a result stays complete until the watch applied it');
+assert.strictEqual(beforeAck.text, 'Late result');
+later.ack();
+var afterAck = JSON.parse(later.memory['telebezel-sends']).filter(function(entry) { return entry.draftId === laterDraft; })[0];
+assert.deepStrictEqual([afterAck.receipt, afterAck.text], [true, ''], 'an applied result becomes a receipt');
 later.advance(60000);
 assert.strictEqual(later.named('updates').length, 2, 'tracking stops once nothing is pending');
 assert.ok(busyDraft > laterDraft);
@@ -210,19 +181,20 @@ restart.reply('sendMessage', operation('pending'));
 var stored = JSON.parse(restart.memory['telebezel-sends']);
 assert.strictEqual(stored.length, 1);
 assert.strictEqual(stored[0].operationId, 'op-1');
-var reopened = harness(restart.memory);
-var boot = reopened.request({REQUEST_KIND: R.bootstrap});
-reopened.reply('preferences', ok({id: 'd', name: 'Watch', locale: 'auto', default_account_id: null, chat_list: 'main'}));
-reopened.reply('accounts', ok([]));
-var restored = reopened.response(boot).records.filter(function(item) { return item.type === 'pending_send'; });
-assert.strictEqual(restored.length, 1);
+var reopened = harness(restart);
+reopened.hello(0, 0);
+var restored = reopened.pushed().filter(function(item) { return item.type === 'pending_send'; });
+assert.strictEqual(restored.length, 1, 'an open send is delivered again after a restart');
 assert.deepStrictEqual([restored[0].draftId, restored[0].state, restored[0].flags & protocol.send_flag.restored, restored[0].preview],
   [restartDraft, protocol.send_state.pending, protocol.send_flag.restored, 'Across restart']);
+reopened.ack();
 reopened.advance(2000);
 reopened.reply('updates', ok({events: [], cursor: 'r1', has_more: false, status: {connection: 'ready', proxy: false}}));
 assert.strictEqual(reopened.named('sendStatus').length, 1, 'a journal restarted without a cursor is reconciled once through the send status');
 reopened.reply('sendStatus', operation('failed', {error: {code: 'message.send_forbidden', retry_after: null}}));
-assert.strictEqual(reopened.pushed()[0].code, protocol.result.send_forbidden);
+var failedPush = reopened.pushed().filter(function(item) { return item.type === 'send_state'; });
+assert.strictEqual(failedPush[0].code, protocol.result.send_forbidden);
+reopened.ack();
 var retry = reopened.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: restartDraft, ATTEMPT: 1});
 assert.strictEqual(reopened.named('sendMessage')[0].args[3].text, 'Across restart', 'a restored draft can be sent again as a new attempt');
 assert.notStrictEqual(reopened.named('sendMessage')[0].args[4], stored[0].key);
@@ -230,17 +202,76 @@ reopened.reply('sendMessage', operation('sent', {id: 'op-2'}));
 assert.strictEqual(reopened.response(retry).records[0].state, protocol.send_state.sent);
 var discard = reopened.request({REQUEST_KIND: R.draft_discard, DRAFT_ID: restartDraft});
 assert.strictEqual(reopened.response(discard).code, protocol.result.ok);
-assert.strictEqual(reopened.memory['telebezel-sends'], undefined);
+assert.ok(JSON.parse(reopened.memory['telebezel-sends']).every(function(entry) { return entry.receipt && entry.text === ''; }));
+
+var prepared = harness();
+var preparedDraft = draftFrom(prepared, 'Prepared before a restart').records[0].id;
+var resumed = harness(prepared);
+var resumedSend = resumed.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: preparedDraft, ATTEMPT: 0});
+assert.strictEqual(resumed.named('sendMessage').length, 0, 'a restored draft is never sent by itself');
+primed(resumed);
+assert.strictEqual(resumed.named('sendMessage')[0].args[3].text, 'Prepared before a restart', 'the prepared draft survives a PKJS restart');
+resumed.reply('sendMessage', operation('sent'));
+assert.strictEqual(resumed.response(resumedSend).records[0].state, protocol.send_state.sent);
+
+var full = harness();
+var stamp = 1000;
+var entries = [];
+for (var index = 0; index < compose.ENTRY_LIMIT; ++index) {
+  entries.push({draftId: 500 + index, attempt: 0, key: 'tbs-full-' + index, operationId: 'op-f' + index, state: 'pending', account: ACCOUNT, chat: CHAT,
+    reply: '', title: '', text: 'Pending ' + index, created: stamp, tracked: stamp, fingerprint: compose.fingerprint(settings.load(full.storage)),
+    delivered: null, receipt: false});
+}
+full.storage.setItem('telebezel-sends', JSON.stringify(entries));
+var fullDraft = draftFrom(full, 'One too many').records[0].id;
+var refusedFull = full.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: fullDraft, ATTEMPT: 0});
+assert.strictEqual(full.response(refusedFull).code, protocol.result.send_queue_full, 'unconfirmed sends are never evicted');
+assert.strictEqual(full.named('sendMessage').length, 0);
+entries[0].receipt = true;
+entries[0].state = 'sent';
+entries[0].text = '';
+var spare = harness();
+settings.save(spare.storage, settings.load(full.storage));
+spare.storage.setItem('telebezel-sends', JSON.stringify(entries));
+var spareDraft = draftFrom(spare, 'Fits after a receipt').records[0].id;
+spare.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: spareDraft, ATTEMPT: 0});
+primed(spare);
+assert.strictEqual(spare.named('sendMessage').length, 1, 'an old receipt makes room');
+
+var broken = harness();
+var brokenDraft = draftFrom(broken, 'Cannot be saved').records[0].id;
+broken.storage.failing = true;
+var unsaved = broken.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: brokenDraft, ATTEMPT: 0});
+assert.strictEqual(broken.response(unsaved).code, protocol.result.storage_unavailable, 'a send that cannot be stored is not started');
+assert.strictEqual(broken.named('sendMessage').length, 0);
 
 var switching = harness();
 var switchDraft = draftFrom(switching, 'Pending').records[0].id;
 switching.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: switchDraft, ATTEMPT: 0});
 primed(switching);
 switching.reply('sendMessage', operation('pending'));
-switching.reader.reset();
+switching.reader.compose.reset(settings.load(switching.storage), false);
 assert.ok(switching.memory['telebezel-sends'], 'a reset against the same server keeps tracking');
 settings.save(switching.storage, {address: 'other.example:443', ssl: true, token: TOKEN});
-switching.reader.reset();
+switching.reader.compose.reset(settings.load(switching.storage), true);
 assert.strictEqual(switching.memory['telebezel-sends'], undefined, 'another server forgets pending sends');
+assert.strictEqual(switching.memory['telebezel-draft'], undefined, 'another server forgets the prepared draft');
+
+var rateAfterLost = harness();
+rateAfterLost.hello(0, 0);
+var rateDraft = draftFrom(rateAfterLost, 'Ambiguous then 429').records[0].id;
+assert.strictEqual(JSON.parse(rateAfterLost.memory['telebezel-draft']).title, '', 'chat titles are not persisted in localStorage');
+var rateSend = rateAfterLost.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: rateDraft, ATTEMPT: 0});
+primed(rateAfterLost);
+rateAfterLost.reply('sendMessage', failure(504, 'response.invalid'));
+rateAfterLost.advance(1000);
+rateAfterLost.reply('sendMessage', failure(429, 'message.send_rate_limited', 15));
+var rateState = rateAfterLost.response(rateSend).records[0];
+assert.strictEqual(rateState.state, protocol.send_state.unknown, 'a 429 after a lost response stays unknown and never offers retry as failed');
+rateAfterLost.advance(2000);
+rateAfterLost.reply('updates', ok({events: [], cursor: 'c1', has_more: false, status: {connection: 'ready', proxy: false}}));
+assert.strictEqual(rateAfterLost.named('lookupSend').length, 1, 'periodic tracking resolves an unknown send by key without resync');
+rateAfterLost.reply('lookupSend', operation('sent', {id: 'op-lost', message_id: '902'}));
+assert.strictEqual(rateAfterLost.pushed().filter(function(item) { return item.type === 'send_state' && item.state === protocol.send_state.sent; }).length, 1);
 
 process.stdout.write('PKJS compose tests passed\n');

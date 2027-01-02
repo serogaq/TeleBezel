@@ -155,7 +155,7 @@ final class FakeTdlibGateway implements TdlibGateway
     /** @param array<string, mixed> $query
      * @return array<string, mixed>
      */
-    public function media(string $accountId, string $chatId, string $messageId, array $query, string $requestId): array
+    public function media(string $accountId, string $chatId, string $messageId, array $query, string $requestId, float $timeout = 10.0): array
     {
         return $this->dispatch('media', get_defined_vars());
     }

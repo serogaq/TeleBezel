@@ -18,7 +18,8 @@ typedef enum {
   TB_MEDIA_UNSUPPORTED,
   TB_MEDIA_UNAVAILABLE,
   TB_MEDIA_NO_MEMORY,
-  TB_MEDIA_ERROR
+  TB_MEDIA_ERROR,
+  TB_MEDIA_CHANGED
 } TbMediaPhase;
 
 typedef struct {
@@ -67,6 +68,7 @@ void tb_media_init(TbMedia *media, TbRequestLayer *requests, TbViewPorts ports, 
 void tb_media_bind(TbMedia *media, const char *account, const char *chat, const char *message, uint8_t flags, uint8_t count);
 bool tb_media_bound(const TbMedia *media, const char *account, const char *chat, const char *message);
 void tb_media_load(TbMedia *media);
+void tb_media_invalidate(TbMedia *media, uint8_t index, uint8_t reason);
 void tb_media_show(TbMedia *media, uint8_t index);
 void tb_media_reveal(TbMedia *media);
 void tb_media_retry(TbMedia *media);

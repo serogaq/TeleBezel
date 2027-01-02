@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "codec.h"
 #include "request_layer.h"
 #include "text.h"
 #include "view_ports.h"
@@ -31,8 +32,6 @@ typedef struct {
   uint16_t text_limit;
   size_t text_budget;
   uint32_t timeout;
-  uint32_t refresh_interval;
-  uint32_t stale_after;
 } TbChatsConfig;
 
 typedef struct {
@@ -56,10 +55,8 @@ typedef struct {
   uint32_t unread_messages;
   uint32_t summary_revision;
   bool loaded;
-  bool active;
   bool resynced;
   uint32_t loaded_at;
-  uint32_t refresh_due;
 } TbChats;
 
 bool tb_chats_init(TbChats *chats, TbRequestLayer *requests, TbViewPorts ports, TbChatsConfig config);
@@ -69,7 +66,8 @@ void tb_chats_set_list(TbChats *chats, uint8_t list);
 void tb_chats_load_more(TbChats *chats);
 void tb_chats_refresh(TbChats *chats);
 void tb_chats_retry(TbChats *chats);
-void tb_chats_set_active(TbChats *chats, bool active);
-void tb_chats_timer(TbChats *chats);
 void tb_chats_close(TbChats *chats);
 int tb_chats_find(const TbChats *chats, const char *id);
+bool tb_chats_upsert(TbChats *chats, const TbChatRecord *record, int index);
+bool tb_chats_remove(TbChats *chats, const char *id);
+void tb_chats_summary(TbChats *chats, const TbSummaryRecord *summary);

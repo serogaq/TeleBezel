@@ -1,5 +1,5 @@
 {
-  "stage": 5,
-  "static": {"emery": 52992, "gabbro": 55040},
-  "diag": {"emery": 54784, "gabbro": 56832}
+  "stage": 6,
+  "static": {"emery": 58368, "gabbro": 58368},
+  "diag": {"emery": 59904, "gabbro": 59904}
 }

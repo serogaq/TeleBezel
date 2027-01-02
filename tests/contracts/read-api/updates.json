@@ -3,6 +3,7 @@
         "events": [],
         "cursor": "1:8d1c359e-cb64-4b6a-a9e0-f442df02086d:2.7419eba0160954808f0eca4021af26eb5982e97f9f62bfde920247cc19ac8b05",
         "has_more": false,
+        "authorization_generation": 1,
         "status": {
             "connection": "updating",
             "proxy": false

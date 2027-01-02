@@ -132,6 +132,78 @@ function create(options) {
   var newest = {};
   var mediaSeen = {};
   var mediaDelay = options.mediaDelay === undefined ? 1 : options.mediaDelay;
+  var edits = {};
+  var removed = {};
+  var added = {};
+  var mediaVersions = {};
+  function emit(event) {
+    event.sequence = journal + pendingEvents.length + 1;
+    pendingEvents.push(event);
+  }
+  function current(chatId) {
+    var list = (added[chatId] || []).slice().reverse().concat(messages(chatId, sendOrder));
+    return list.filter(function(item) { return !removed[chatId + '|' + item.id]; }).map(function(item) {
+      var edit = edits[chatId + '|' + item.id];
+      if (!edit) { return item; }
+      var copy = JSON.parse(JSON.stringify(item));
+      copy.content.text = edit;
+      copy.edit_date = BASE_DATE + 60;
+      return copy;
+    });
+  }
+  function control(command) {
+    if (command.action === 'add') {
+      var list = added[command.chat] = added[command.chat] || [];
+      var id = String(command.id || 200 + list.length);
+      list.push({id: id, chat_id: command.chat, sender: {type: 'user', id: '7', name: 'Ада', fallback: 'User 7'}, date: BASE_DATE + 120 + list.length,
+        edit_date: 0, is_outgoing: false, author_signature: '', reply_to: null, forward_from: null, sending_state: null,
+        content: {kind: 'text', text: command.text || 'Новое сообщение'}});
+      emit({type: 'message_changed', chat_id: command.chat, message_id: id});
+      var chat = main.filter(function(item) { return item.id === command.chat; })[0];
+      if (chat) {
+        chat.last_message = Object.assign({}, list[list.length - 1]);
+        chat.unread_count += 1;
+        main.splice(main.indexOf(chat), 1);
+        main.unshift(chat);
+        emit({type: 'chat_changed', chat_id: command.chat, field: 'last_message'});
+        emit({type: 'unread_changed', list: 'main'});
+      }
+      return id;
+    }
+    if (command.action === 'edit') {
+      edits[command.chat + '|' + command.id] = command.text;
+      emit({type: 'message_changed', chat_id: command.chat, message_id: command.id});
+      return command.id;
+    }
+    if (command.action === 'delete') {
+      removed[command.chat + '|' + command.id] = true;
+      emit({type: 'message_deleted', chat_id: command.chat, message_id: command.id});
+      return command.id;
+    }
+    if (command.action === 'rename') {
+      var target = main.filter(function(item) { return item.id === command.chat; })[0];
+      target.title = command.title;
+      emit({type: 'chat_changed', chat_id: command.chat, field: 'title'});
+      return command.chat;
+    }
+    if (command.action === 'top') {
+      var moved = main.filter(function(item) { return item.id === command.chat; })[0];
+      main.splice(main.indexOf(moved), 1);
+      main.unshift(moved);
+      emit({type: 'chat_changed', chat_id: command.chat, field: 'position'});
+      return command.chat;
+    }
+    if (command.action === 'photo') {
+      mediaVersions[command.chat + '|' + command.id] = (mediaVersions[command.chat + '|' + command.id] || 0) + 1;
+      emit({type: 'message_changed', chat_id: command.chat, message_id: command.id});
+      return command.id;
+    }
+    if (command.action === 'event') {
+      emit(command.event);
+      return 'event';
+    }
+    return null;
+  }
   var templates = {items: [{id: 't1', text: 'Уже еду', position: 0}, {id: 't2', text: 'Перезвоню позже', position: 1}], revision: 3};
   function operation(entry) {
     return {id: entry.id, state: entry.state, chat_id: entry.chat, reply_to_message_id: entry.reply || null, message_id: entry.messageId,
@@ -151,6 +223,12 @@ function create(options) {
     function send(status, body, headers) {
       response.writeHead(status, Object.assign({'Content-Type': 'application/json'}, headers || {}));
       response.end(JSON.stringify(body));
+    }
+    if (parsed.pathname === '/__mock/control' && request.method === 'POST') {
+      var body = [];
+      request.on('data', function(chunk) { body.push(chunk); });
+      request.on('end', function() { send(200, {data: {result: control(JSON.parse(Buffer.concat(body).toString('utf8')))}}); });
+      return;
     }
     if (request.headers.authorization !== 'Bearer ' + (options.token || TOKEN)) { send(401, {error: {code: 'auth.unauthorized'}}); return; }
     var fault = faults[parsed.pathname];
@@ -197,6 +275,12 @@ function create(options) {
       });
       return;
     }
+    if (path.length === 5 && path[4] === 'sends') {
+      var keyed = sends[query.key];
+      if (!keyed) { send(404, {error: {code: 'operation.not_found'}}); return; }
+      send(200, envelope({operation: operation(keyed)}));
+      return;
+    }
     if (path.length === 6 && path[4] === 'sends') {
       var known = sendOrder.filter(function(item) { return item.id === path[5]; })[0];
       if (!known) { send(404, {error: {code: 'operation.not_found'}}); return; }
@@ -222,8 +306,14 @@ function create(options) {
     }
     if (path.length === 7 && path[6] === 'messages') {
       if (!query.view_id) { send(422, {error: {code: 'request.invalid'}}); return; }
-      var all = messages(path[5], sendOrder);
-      var cursor = query.cursor || query.retry_cursor;
+      var all = current(path[5]);
+      if (query.ids) {
+        var wanted = query.ids.split(',');
+        var hits = all.filter(function(item) { return wanted.indexOf(item.id) !== -1; });
+        send(200, envelope(page(hits, {missing: wanted.filter(function(id) { return !hits.some(function(item) { return item.id === id; }); })})));
+        return;
+      }
+      var cursor = query.cursor || query.retry_cursor || (query.before_message_id ? 'h:' + query.before_message_id : null);
       var refresh = 'unchanged';
       if (options.refresh === 'pending' && !cursor) {
         newest[path[5]] = (newest[path[5]] || 0) + 1;
@@ -239,7 +329,7 @@ function create(options) {
       return;
     }
     if (path.length === 9 && path[6] === 'messages' && path[8] === 'media') {
-      var chatMessages = messages(path[5], sendOrder);
+      var chatMessages = current(path[5]);
       var target = chatMessages.filter(function(item) { return item.id === path[7]; })[0];
       var media = target && target.content.media;
       if (!media) { send(404, {error: {code: 'message.cache_miss'}}); return; }
@@ -249,22 +339,26 @@ function create(options) {
       var item = members[position];
       if (!item) { send(422, {error: {code: 'request.invalid'}}); return; }
       var descriptor = {index: position, count: members.length, item_message_id: item.id, has_spoiler: item.content.media.has_spoiler, retry_after: null};
+      var version = mediaVersions[path[5] + '|' + item.id] || 0;
+      var variant = require('crypto').createHash('sha256').update([path[5], item.id, version, query.width, query.height, query.shape, query.budget,
+        query.formats].join('|')).digest('hex');
       var itemMedia = item.content.media;
       if (itemMedia.restriction) { send(200, envelope(Object.assign({state: 'restricted'}, descriptor))); return; }
       if (itemMedia.has_spoiler && query.reveal !== '1') { send(200, envelope(Object.assign({state: 'spoiler'}, descriptor))); return; }
-      var seenKey = path[5] + '|' + item.id + '|' + query.shape;
+      if (query.known_variant === variant) { send(200, envelope(Object.assign({state: 'ready', variant: variant, unchanged: true}, descriptor))); return; }
+      var seenKey = path[5] + '|' + item.id + '|' + query.shape + '|' + version;
       mediaSeen[seenKey] = (mediaSeen[seenKey] || 0) + 1;
       if (mediaSeen[seenKey] <= mediaDelay) { send(200, envelope(Object.assign({state: 'downloading', retry_after: 1}, descriptor))); return; }
       var spec = {width: Number(query.width), height: Number(query.height)};
       var size = fit(itemMedia, spec);
-      var draw = scene(position + (item.id === '69' ? 0 : 1));
+      var draw = scene(position + (item.id === '69' ? 0 : 1) + version);
       var budget = Number(query.budget || 28672);
       var bits = 4;
       var encoded = null;
       function render() {
         var shrunk = size;
         return tbi.sample({width: shrunk.width, height: shrunk.height, canvasWidth: spec.width, canvasHeight: spec.height, shape: query.shape === 'round' ? 1 : 0,
-          bits: bits, tag: Number(item.id) * 16 + position + bits * 256 + size.width * 4096, palette: bits === 4 ? PALETTE : [0xC0, 0xD5, 0xEA, 0xFF],
+          bits: bits, tag: Number(item.id) * 16 + position + bits * 256 + size.width * 4096 + version * 16777216, palette: bits === 4 ? PALETTE : [0xC0, 0xD5, 0xEA, 0xFF],
           pixel: function(x, y) { var value = draw(x, y, shrunk.width, shrunk.height); return bits === 4 ? value : value % 4; }});
       }
       var full = size;
@@ -282,13 +376,13 @@ function create(options) {
         size = {width: Math.floor(size.width * 0.9), height: Math.floor(size.height * 0.9)};
         encoded = render();
       }
-      var tag = Number(item.id) * 16 + position + bits * 256 + size.width * 4096;
-      send(200, envelope(Object.assign({state: 'ready', rendition: {tag: tag, width: size.width, height: size.height, shape: query.shape,
+      var tag = Number(item.id) * 16 + position + bits * 256 + size.width * 4096 + version * 16777216;
+      send(200, envelope(Object.assign({state: 'ready', variant: variant, rendition: {tag: tag, width: size.width, height: size.height, shape: query.shape,
         format: 'p' + bits, crc32: encoded.crc, bytes_base64: Buffer.from(encoded.bytes).toString('base64')}}, descriptor)));
       return;
     }
     if (path.length === 8 && path[6] === 'messages') {
-      var found = messages(path[5], sendOrder).filter(function(item) { return item.id === path[7]; })[0];
+      var found = current(path[5]).filter(function(item) { return item.id === path[7]; })[0];
       if (!found) { send(404, {error: {code: 'message.cache_miss'}}); return; }
       send(200, envelope({item: found, partial: false, stale: true, source: 'tdlib_memory', refresh: 'unchanged', fallback_reason: null, updates_cursor: 'u', observed_at: BASE_DATE}));
       return;
@@ -301,6 +395,7 @@ function create(options) {
     log: log,
     fail: function(pathname, status, code, once, headers) { faults[pathname] = {status: status, code: code, once: once, headers: headers}; },
     sends: function() { return sendOrder; },
+    control: control,
     nextSend: function(mode) { sendModes.push(mode); },
     settle: function(id, state, error) {
       var entry = sendOrder.filter(function(item) { return item.id === id; })[0];

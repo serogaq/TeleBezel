@@ -20,9 +20,11 @@ final class RateLimitToken
         $principal = RequestContext::principal($request);
         // Images have their own budget, so browsing an album never uses up
         // the requests that reading and sending need.
-        $media = $request->routeIs('media');
-        $maximum = $media ? 40 : ($principal->type === 'device' ? 60 : 240);
-        $key = $media ? RateLimitCacheKeys::media($principal->id) : RateLimitCacheKeys::publicApi($principal->id);
+        [$maximum, $key] = match (true) {
+            $request->routeIs('media') => [40, RateLimitCacheKeys::media($principal->id)],
+            $request->routeIs('updates') => [120, RateLimitCacheKeys::sync($principal->id)],
+            default => [$principal->type === 'device' ? 60 : 240, RateLimitCacheKeys::publicApi($principal->id)],
+        };
         if (RateLimiter::tooManyAttempts($key, $maximum)) {
             throw new ApiException('rate_limit.exceeded', 429, RateLimiter::availableIn($key));
         }

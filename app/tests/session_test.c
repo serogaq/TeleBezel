@@ -35,7 +35,8 @@ int main(void) {
   tb_session_start(&session, true);
   assert(session.phase == TB_SESSION_HELLO && fake_last(&fake)->kind == TB_REQUEST_HELLO);
   const uint32_t hello = fake_last_sequence(&fake);
-  tb_session_ready(&session, hello);
+  tb_session_ready(&session, hello, 77);
+  assert(session.instance == 77 && session.batch == 0);
   assert(session.phase == TB_SESSION_BOOTSTRAP && fake_last(&fake)->kind == TB_REQUEST_BOOTSTRAP);
   const uint32_t boot = fake_last_sequence(&fake);
   Buf first = {0};
@@ -60,6 +61,32 @@ int main(void) {
   assert(tb_session_initial_account(&session) == 1);
   assert(tb_session_find(&session, FIRST) == 0);
 
+  const int sends = fake.sends;
+  session.batch = 9;
+  tb_session_reconnect(&session);
+  assert(fake.sends == sends + 1 && fake_last(&fake)->kind == TB_REQUEST_HELLO && fake_last(&fake)->instance == 77 && fake_last(&fake)->batch == 9);
+  assert(session.phase == TB_SESSION_IDLE && session.loaded);
+  const int changes = fake.changed;
+  tb_session_ready(&session, fake_last_sequence(&fake), 77);
+  assert(!session.renewed && session.batch == 9 && fake.changed == changes && !session.pending);
+  tb_session_reconnect(&session);
+  tb_session_ready(&session, fake_last_sequence(&fake), 78);
+  assert(session.renewed && session.batch == 0 && session.instance == 78 && session.loaded && session.count == 2);
+  session.renewed = false;
+
+  Buf update = {0};
+  account_record(&update, SECOND, "Renamed", TB_ACCOUNT_STATE_READY, 0);
+  assert(tb_session_account(&session, update.data + 3, (uint16_t)(update.length - 3)));
+  assert(session.count == 2 && strcmp(session.accounts[1].name, "Renamed") == 0);
+  Buf added = {0};
+  account_record(&added, "20112233-4455-4677-8899-aabbccddeeff", "New", TB_ACCOUNT_STATE_READY, 0);
+  assert(tb_session_account(&session, added.data + 3, (uint16_t)(added.length - 3)) && session.count == 3);
+  assert(tb_session_remove(&session, FIRST) && session.count == 2 && strcmp(session.accounts[0].id, SECOND) == 0);
+  assert(!tb_session_remove(&session, FIRST));
+  Buf prefs = {0};
+  prefs_record(&prefs, "", TB_LIST_MAIN, 0, TB_UNREAD_MODE_CHATS);
+  assert(tb_session_prefs(&session, prefs.data + 3, (uint16_t)(prefs.length - 3)) && !session.show_archive && session.loaded);
+
   tb_session_refresh(&session);
   Buf hidden = {0};
   prefs_record(&hidden, "", TB_LIST_ARCHIVE, 0, TB_UNREAD_MODE_CHATS);
@@ -73,7 +100,7 @@ int main(void) {
   assert(session.phase == TB_SESSION_IDLE && session.error == TB_RESULT_API_UNAUTHORIZED);
 
   tb_session_retry(&session);
-  tb_session_ready(&session, fake_last_sequence(&fake));
+  tb_session_ready(&session, fake_last_sequence(&fake), 77);
   const uint32_t broken = fake_last_sequence(&fake);
   Buf garbage = {0};
   begin(&garbage, 99);
@@ -91,7 +118,7 @@ int main(void) {
   fake.now += 1500;
   tb_requests_tick(&layer);
   assert(session.phase == TB_SESSION_IDLE && session.error == TB_ERROR_NO_RESPONSE);
-  tb_session_ready(&session, lost);
+  tb_session_ready(&session, lost, 77);
   assert(session.phase == TB_SESSION_BOOTSTRAP);
 
   fake.next = TB_SEND_UNREACHABLE;

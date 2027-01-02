@@ -1,3 +1,4 @@
+#include "app.h"
 #include "media_window.h"
 #include <string.h>
 #include "generated/protocol.h"
@@ -33,6 +34,7 @@ void tb_media_status(const TbMedia *media, const TbStrings *strings, uint8_t kin
       else { text = kind == TB_KIND_EXPIRED ? strings->media_expired : strings->media_unavailable; }
       break;
     case TB_MEDIA_NO_MEMORY: text = compact ? strings->media_short_no_memory : strings->media_no_memory; break;
+    case TB_MEDIA_CHANGED: text = compact ? strings->media_short_changed : strings->media_changed; break;
     default: break;
   }
   snprintf(out, size, "%s", text);
@@ -123,11 +125,13 @@ static void step(TbMediaWindow *view, int delta) {
     return;
   }
   tb_media_show(media, (uint8_t)target);
+  tb_app_appeared();
   flash(view);
 }
 
 static void activate(TbMediaWindow *view) {
   if (view->media->phase == TB_MEDIA_SPOILER) { tb_media_reveal(view->media); }
+  else if (view->media->phase == TB_MEDIA_CHANGED) { tb_media_load(view->media); }
 }
 
 static void open_menu(TbMediaWindow *view) {
@@ -173,6 +177,7 @@ static void window_load(Window *window) {
 static void window_appear(Window *window) {
   TbMediaWindow *view = window_get_user_data(window);
   tb_touch_attach(&view->touch);
+  tb_app_appeared();
 }
 
 static void window_disappear(Window *window) {

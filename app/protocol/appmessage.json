@@ -1,6 +1,6 @@
 {
-  "request": {"bootstrap": 1, "hello": 2, "chats": 3, "history": 4, "message": 5, "view_close": 6, "set_default": 7, "events": 8, "templates": 9, "draft": 10, "send": 11, "send_check": 12, "draft_discard": 13, "media": 14, "media_cancel": 15},
-  "response": {"data": 1, "ready": 2, "refresh": 3, "push": 4},
+  "request": {"bootstrap": 1, "hello": 2, "chats": 3, "history": 4, "message": 5, "set_default": 7, "templates": 9, "draft": 10, "send": 11, "send_check": 12, "draft_discard": 13, "media": 14, "media_cancel": 15, "interest": 16, "applied": 17},
+  "response": {"data": 1, "ready": 2, "refresh": 3, "batch": 5},
   "result": {
     "ok": 0,
     "config_missing": 1,
@@ -23,7 +23,9 @@
     "text_too_long": 18,
     "draft_lost": 19,
     "send_unknown": 20,
-    "send_rate_limited": 21
+    "send_rate_limited": 21,
+    "send_queue_full": 22,
+    "storage_unavailable": 23
   },
   "page_op": {"first": 0, "next": 1, "retry": 2, "recheck": 3, "refresh": 4},
   "list": {"main": 0, "archive": 1},
@@ -37,7 +39,12 @@
     "truncated": 64,
     "stale": 128
   },
-  "record": {"account": 1, "prefs": 2, "chat": 3, "message": 4, "text": 5, "summary": 6, "status": 7, "templates": 8, "template": 9, "draft": 10, "send_state": 11, "pending_send": 12, "media_info": 13, "media_data": 14},
+  "record": {"account": 1, "prefs": 2, "chat": 3, "message": 4, "text": 5, "summary": 6, "status": 7, "templates": 8, "template": 9, "draft": 10, "send_state": 11, "pending_send": 12, "media_info": 13, "media_data": 14, "batch": 15, "chat_at": 16, "remove": 17, "invalidate": 18},
+  "view": {"none": 0, "accounts": 1, "chats": 2, "history": 3, "reader": 4, "media": 5},
+  "outcome": {"applied": 0, "skipped": 1, "deferred": 2, "rejected": 3},
+  "sync_flag": {"focus": 1, "idle": 2, "follow": 4},
+  "status_flag": {"stale": 1},
+  "invalidate": {"reload": 0, "changed": 1, "ready": 2},
   "connection": {"connecting": 0, "updating": 1, "ready": 2},
   "unread_mode": {"chats": 0, "messages": 1},
   "kind": {

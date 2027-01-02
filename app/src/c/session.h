@@ -40,12 +40,20 @@ typedef struct {
   uint8_t photo_mode;
   char host[TB_HOST_SIZE];
   const char *failure;
+  uint32_t instance;
+  uint16_t batch;
+  uint8_t outcome;
+  bool renewed;
 } TbSession;
 
 void tb_session_init(TbSession *session, TbRequestLayer *requests, TbSessionPorts ports);
 void tb_session_start(TbSession *session, bool transport_ready);
 void tb_session_retry(TbSession *session);
-void tb_session_ready(TbSession *session, uint32_t sequence);
+void tb_session_ready(TbSession *session, uint32_t sequence, uint32_t instance);
+void tb_session_reconnect(TbSession *session);
+bool tb_session_prefs(TbSession *session, const uint8_t *data, uint16_t length);
+bool tb_session_account(TbSession *session, const uint8_t *data, uint16_t length);
+bool tb_session_remove(TbSession *session, const char *id);
 void tb_session_refresh(TbSession *session);
 void tb_session_stop(TbSession *session);
 bool tb_session_busy(const TbSession *session);

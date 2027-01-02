@@ -281,14 +281,37 @@ HttpServer::HttpServer(const Config &config, TdRuntime &runtime) : config_(confi
                 const auto chat_id = path_integer(request.matches[2]);
                 return leased(request, chat_id, [&] { return runtime_.chat(request.matches[1], chat_id); });
               }));
-  server_.Get(R"(/internal/v1/accounts/([0-9a-f-]{36})/chats/(-?[0-9]+)/messages)",
-              route(reads_, 200, [this, leased](const auto &request) {
-                const auto chat_id = path_integer(request.matches[2]);
-                const auto limit = limit_parameter(request, 30, 50);
-                return leased(request, chat_id, [&] {
-                  return runtime_.messages(request.matches[1], chat_id, limit, request.get_param_value("cursor"));
-                });
-              }));
+  server_.Get(
+      R"(/internal/v1/accounts/([0-9a-f-]{36})/chats/(-?[0-9]+)/messages)",
+      route(reads_, 200, [this, leased](const auto &request) {
+        const auto chat_id = path_integer(request.matches[2]);
+        const auto selectors = static_cast<int>(request.has_param("cursor")) +
+                               static_cast<int>(request.has_param("ids")) +
+                               static_cast<int>(request.has_param("before_message_id"));
+        if (selectors > 1)
+          throw std::runtime_error("request.invalid");
+        if (request.has_param("ids")) {
+          const auto values = split_ids(request.get_param_value("ids"));
+          if (values.empty() || values.size() > 20)
+            throw std::runtime_error("request.invalid");
+          std::vector<std::int64_t> ids;
+          for (const auto &value : values) {
+            const auto id = path_integer(value);
+            if (id <= 0 || std::find(ids.begin(), ids.end(), id) != ids.end())
+              throw std::runtime_error("request.invalid");
+            ids.push_back(id);
+          }
+          return leased(request, chat_id, [&] { return runtime_.messages_by_ids(request.matches[1], chat_id, ids); });
+        }
+        const auto limit = limit_parameter(request, 30, 50);
+        const auto before =
+            request.has_param("before_message_id") ? integer_parameter(request, "before_message_id") : 0;
+        if (request.has_param("before_message_id") && before <= 0)
+          throw std::runtime_error("request.invalid");
+        return leased(request, chat_id, [&] {
+          return runtime_.messages(request.matches[1], chat_id, limit, request.get_param_value("cursor"), before);
+        });
+      }));
   server_.Get(R"(/internal/v1/accounts/([0-9a-f-]{36})/chats/(-?[0-9]+)/messages/(-?[0-9]+))",
               route(reads_, 200, [this, leased](const auto &request) {
                 const auto chat_id = path_integer(request.matches[2]);
@@ -312,7 +335,7 @@ HttpServer::HttpServer(const Config &config, TdRuntime &runtime) : config_(confi
                                       path_integer(request.matches[3]), static_cast<std::size_t>(index),
                                       static_cast<std::int32_t>(min_side), flag("reveal"), flag("bytes"));
               }));
-  server_.Get(R"(/internal/v1/accounts/([0-9a-f-]{36})/updates)", route(reads_, 200, [this](const auto &request) {
+  server_.Get(R"(/internal/v1/accounts/([0-9a-f-]{36})/updates)", route(journal_, 200, [this](const auto &request) {
                 const auto wait = request.has_param("wait") ? integer_parameter(request, "wait") : 0;
                 if (wait < 0 || static_cast<std::uint64_t>(wait) > config_.updates_wait_max_seconds)
                   throw std::runtime_error("request.invalid");

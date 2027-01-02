@@ -42,31 +42,16 @@ static void clear_staging(TbHistory *history) {
 
 static uint32_t now(TbHistory *history) { return history->ports.now(history->ports.context); }
 
-static bool due(uint32_t at, uint32_t current) { return at != 0 && (int32_t)(current - at) >= 0; }
-
 static void arm(TbHistory *history) {
   history->ports.cancel(history->ports.context);
-  const uint32_t current = now(history);
-  const uint32_t candidates[3] = {history->followup_due, history->recheck_due, history->periodic_due};
-  bool any = false;
-  uint32_t earliest = 0;
-  for (int index = 0; index < 3; ++index) {
-    if (candidates[index] == 0) { continue; }
-    const uint32_t remaining = due(candidates[index], current) ? 0 : candidates[index] - current;
-    if (!any || remaining < earliest) { earliest = remaining; any = true; }
-  }
-  if (any) { history->ports.schedule(history->ports.context, earliest == 0 ? 1 : earliest); }
+  if (!history->recheck_due) { return; }
+  const int32_t remaining = (int32_t)(history->recheck_due - now(history));
+  history->ports.schedule(history->ports.context, remaining > 0 ? (uint32_t)remaining : 1);
 }
 
 static uint32_t at(TbHistory *history, uint32_t delay) {
   const uint32_t value = now(history) + delay;
   return value == 0 ? 1 : value;
-}
-
-static void schedule_periodic(TbHistory *history) {
-  history->periodic_due = history->active && history->loaded && !history->truncated && history->config.refresh_interval
-                            ? at(history, history->config.refresh_interval)
-                            : 0;
 }
 
 static void completed(void *owner, uint32_t sequence, const TbResponse *response);
@@ -86,6 +71,7 @@ static void submit(TbHistory *history, TbHistoryOp op, uint8_t page_op, bool sil
   args.text_limit = history->config.text_limit;
   strncpy(args.account, history->account, sizeof(args.account) - 1);
   strncpy(args.chat, history->chat, sizeof(args.chat) - 1);
+  if (op == TB_HISTORY_OLDER && history->count) { memcpy(args.message, history->items[0].id, sizeof(args.message)); }
   history->op = op;
   history->op_page = page_op;
   history->refreshing_silently = silent;
@@ -176,6 +162,19 @@ static bool over_limits(const TbHistory *history, uint16_t count) {
   return count > history->config.capacity || history->budget.used > history->budget.limit;
 }
 
+static void unwind(TbHistory *history, uint16_t index) {
+  free_message(history, &history->items[index]);
+  --history->count;
+  memmove(&history->items[index], &history->items[index + 1], (size_t)(history->count - index) * sizeof(TbMessage));
+  memset(&history->items[history->count], 0, sizeof(TbMessage));
+}
+
+static void drop_oldest(TbHistory *history) {
+  unwind(history, 0);
+  if (history->top == TB_TOP_START || history->top == TB_TOP_UNKNOWN) { history->top = TB_TOP_MORE; }
+  history->top_op = TB_PAGE_OP_NEXT;
+}
+
 static void evict_newest(TbHistory *history) {
   while (history->count > 0 && over_limits(history, history->count)) {
     free_message(history, &history->items[history->count - 1]);
@@ -254,7 +253,7 @@ static void set_top_from(TbHistory *history, uint32_t flags, bool older) {
   }
   if (history->top == TB_TOP_WAITING && older) {
     if (history->rechecks < 2) {
-      history->recheck_due = at(history, history->config.followup_delays[history->rechecks]);
+      history->recheck_due = at(history, history->config.recheck_delays[history->rechecks]);
       ++history->rechecks;
     } else {
       history->top = (flags & TB_FLAG_PARTIAL) ? TB_TOP_FAILED : TB_TOP_START;
@@ -280,6 +279,12 @@ static void merge_newest(TbHistory *history, uint32_t flags, bool first) {
   } else if (history->staging_count >= history->config.page_limit) {
     contiguous = false;
   }
+  if (contiguous && history->follow) {
+    while (keep > 0 && over_limits(history, (uint16_t)(keep + history->staging_count))) {
+      drop_oldest(history);
+      --keep;
+    }
+  }
   if (!contiguous || over_limits(history, (uint16_t)(keep + history->staging_count))) {
     clear_staging(history);
     history->truncated = true;
@@ -292,16 +297,7 @@ static void merge_newest(TbHistory *history, uint32_t flags, bool first) {
 static void finish_newest(TbHistory *history, uint32_t flags, bool first) {
   merge_newest(history, flags, first);
   history->loaded = true;
-  history->refreshed_at = now(history);
   history->refresh_error = TB_ERROR_NONE;
-  if ((flags & TB_FLAG_REFRESH_PENDING) && history->followup_chain && history->followups < 2) {
-    history->followup_due = at(history, history->config.followup_delays[history->followups]);
-    ++history->followups;
-  } else {
-    history->followup_due = 0;
-    history->followup_chain = false;
-  }
-  schedule_periodic(history);
 }
 
 static void merge_albums(TbHistory *history) {
@@ -349,7 +345,6 @@ static void finish(TbHistory *history, const TbResponse *response) {
     evict_newest(history);
   }
   merge_albums(history);
-  if (history->truncated) { history->periodic_due = 0; }
   arm(history);
   changed(history);
 }
@@ -362,8 +357,6 @@ static void fail(TbHistory *history, int32_t error, uint32_t retry_after) {
   history->retry_after = retry_after;
   if (error == TB_RESULT_CURSOR_LOST && !history->resynced) {
     history->resynced = true;
-    history->followups = 0;
-    history->followup_chain = true;
     history->rechecks = 0;
     submit(history, TB_HISTORY_FIRST, TB_PAGE_OP_FIRST, history->loaded);
     return;
@@ -384,7 +377,6 @@ static void fail(TbHistory *history, int32_t error, uint32_t retry_after) {
   if (history->loaded && (error == TB_RESULT_CURSOR_LOST || op == TB_HISTORY_FIRST) && history->top == TB_TOP_FAILED) {
     history->top_op = TB_PAGE_OP_FIRST;
   }
-  schedule_periodic(history);
   arm(history);
   changed(history);
 }
@@ -445,11 +437,8 @@ bool tb_history_is(const TbHistory *history, const char *account, const char *ch
 void tb_history_open(TbHistory *history, const char *account, const char *chat, uint8_t chat_type, bool saved) {
   const bool same = tb_history_is(history, account, chat) && !history->truncated;
   tb_history_close(history);
-  history->active = true;
   history->chat_type = chat_type;
   history->saved = saved;
-  history->followups = 0;
-  history->followup_chain = true;
   history->rechecks = 0;
   history->resynced = false;
   history->retry_after = 0;
@@ -484,12 +473,8 @@ void tb_history_load_older(TbHistory *history) {
       history->recheck_due = 0;
       if (history->top_op == TB_PAGE_OP_FIRST) {
         history->resynced = false;
-        history->followups = 0;
-        history->followup_chain = true;
         submit(history, TB_HISTORY_FIRST, TB_PAGE_OP_FIRST, true);
       } else if (history->top_op == TB_PAGE_OP_REFRESH) {
-        history->followups = 0;
-        history->followup_chain = true;
         submit(history, TB_HISTORY_REFRESH, TB_PAGE_OP_REFRESH, false);
       } else {
         if (history->top != TB_TOP_WAITING) { history->rechecks = 0; }
@@ -503,8 +488,6 @@ void tb_history_load_older(TbHistory *history) {
 
 void tb_history_refresh(TbHistory *history) {
   if (history->op != TB_HISTORY_NONE || !history->account[0]) { return; }
-  history->followups = 0;
-  history->followup_chain = true;
   if (!history->loaded || history->truncated) {
     history->resynced = false;
     submit(history, TB_HISTORY_FIRST, TB_PAGE_OP_FIRST, history->loaded);
@@ -518,8 +501,6 @@ void tb_history_retry(TbHistory *history) {
   if (!history->loaded) {
     history->error = TB_ERROR_NONE;
     history->resynced = false;
-    history->followups = 0;
-    history->followup_chain = true;
     submit(history, TB_HISTORY_FIRST, TB_PAGE_OP_FIRST, false);
   } else if (history->top == TB_TOP_FAILED) {
     tb_history_load_older(history);
@@ -528,56 +509,19 @@ void tb_history_retry(TbHistory *history) {
   }
 }
 
-void tb_history_set_active(TbHistory *history, bool active) {
-  if (!history->account[0]) { return; }
-  history->active = active;
-  if (!active) {
-    history->periodic_due = 0;
-    history->followup_due = 0;
-    arm(history);
-    return;
-  }
-  if (history->loaded && history->op == TB_HISTORY_NONE && !history->truncated &&
-      (uint32_t)(now(history) - history->refreshed_at) >= history->config.refresh_interval) {
-    tb_history_refresh(history);
-    return;
-  }
-  schedule_periodic(history);
-  arm(history);
-}
-
 void tb_history_timer(TbHistory *history) {
-  const uint32_t current = now(history);
-  const bool followup = due(history->followup_due, current);
-  const bool periodic = due(history->periodic_due, current);
-  const bool recheck = due(history->recheck_due, current);
-  if (!followup && !periodic && !recheck) {
+  if (!history->recheck_due) { return; }
+  if ((int32_t)(now(history) - history->recheck_due) < 0) {
     arm(history);
     return;
   }
   if (history->op != TB_HISTORY_NONE) {
-    if (followup) { history->followup_due = at(history, TB_BUSY_POSTPONE); }
-    if (periodic) { history->periodic_due = at(history, TB_BUSY_POSTPONE); }
-    if (recheck) { history->recheck_due = at(history, TB_BUSY_POSTPONE); }
+    history->recheck_due = at(history, TB_BUSY_POSTPONE);
     arm(history);
     return;
   }
-  if (recheck) {
-    history->recheck_due = 0;
-    submit(history, TB_HISTORY_OLDER, history->top_op, false);
-    return;
-  }
-  history->followup_due = 0;
-  history->periodic_due = 0;
-  if (periodic && !followup) {
-    history->followups = 0;
-    history->followup_chain = false;
-  }
-  if (!history->active) {
-    arm(history);
-    return;
-  }
-  submit(history, TB_HISTORY_REFRESH, TB_PAGE_OP_REFRESH, true);
+  history->recheck_due = 0;
+  submit(history, TB_HISTORY_OLDER, history->top_op, false);
 }
 
 void tb_history_close(TbHistory *history) {
@@ -588,11 +532,20 @@ void tb_history_close(TbHistory *history) {
   }
   clear_staging(history);
   history->op = TB_HISTORY_NONE;
-  history->active = false;
-  history->followup_due = 0;
   history->recheck_due = 0;
-  history->periodic_due = 0;
   history->ports.cancel(history->ports.context);
+}
+
+void tb_history_clear(TbHistory *history) {
+  tb_history_close(history);
+  clear_items(history);
+  history->account[0] = '\0';
+  history->chat[0] = '\0';
+  history->loaded = false;
+  history->truncated = false;
+  history->error = TB_ERROR_NONE;
+  history->top_error = TB_ERROR_NONE;
+  history->refresh_error = TB_ERROR_NONE;
 }
 
 int tb_history_find(const TbHistory *history, const char *id) {
@@ -600,4 +553,60 @@ int tb_history_find(const TbHistory *history, const char *id) {
     if (strcmp(history->items[index].id, id) == 0) { return index; }
   }
   return -1;
+}
+
+
+bool tb_history_upsert(TbHistory *history, const TbMessageRecord *record) {
+  if (!history->loaded || history->op != TB_HISTORY_NONE) { return false; }
+  clear_staging(history);
+  if (!stage(history, record) || history->staging_count == 0) {
+    clear_staging(history);
+    return false;
+  }
+  TbMessage *item = &history->staging[0];
+  history->staging_count = 0;
+  const int found = tb_history_find(history, item->id);
+  uint16_t position = 0;
+  if (found >= 0) {
+    position = (uint16_t)found;
+    free_message(history, &history->items[position]);
+  } else {
+    if (history->count && item->key < history->items[0].key && history->top != TB_TOP_START) {
+      free_message(history, item);
+      return false;
+    }
+    position = history->count;
+    while (position > 0 && history->items[position - 1].key > item->key) { --position; }
+    if (history->count >= history->config.capacity) {
+      if (!history->follow || position == 0) {
+        free_message(history, item);
+        if (position == history->count) { history->truncated = true; }
+        return position == history->count;
+      }
+      drop_oldest(history);
+      --position;
+    }
+    memmove(&history->items[position + 1], &history->items[position], (size_t)(history->count - position) * sizeof(TbMessage));
+    ++history->count;
+  }
+  history->items[position] = *item;
+  memset(item, 0, sizeof(*item));
+  merge_albums(history);
+  while (history->count > 1 && history->budget.used > history->budget.limit) {
+    if (history->follow) { drop_oldest(history); }
+    else {
+      unwind(history, (uint16_t)(history->count - 1));
+      history->truncated = true;
+    }
+  }
+  ++history->revision;
+  return true;
+}
+
+bool tb_history_remove(TbHistory *history, const char *id) {
+  const int found = tb_history_find(history, id);
+  if (found < 0) { return false; }
+  unwind(history, (uint16_t)found);
+  ++history->revision;
+  return true;
 }

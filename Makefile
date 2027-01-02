@@ -55,17 +55,19 @@ app-qemu: ## Run the PBW in QEMU against the mock API until closed or Ctrl+C; BA
 	@command -v "$(PEBBLE)" >/dev/null 2>&1 || { echo 'Pebble CLI is required' >&2; exit 1; }
 	@PATH="$(NODE_BIN):$$PATH" PEBBLE_SDK_VERSION="$(PEBBLE_SDK_VERSION)" PBW="$(abspath $(PBW))" QEMU_FLAGS="$(QEMU_FLAGS)" bash tests/emulator/qemu.sh "$(PLATFORM)"
 
-app-emulator-check: ## Build with TB_DIAG=1, walk the read, send and media paths in QEMU against the mock API, save screenshots and check memory: PLATFORM=emery [LANG_PACK=ru|none|path]
+app-emulator-check: ## Build with TB_DIAG=1, walk the read, send, media and sync paths in QEMU against the mock API, save screenshots and check memory: PLATFORM=emery [LANG_PACK=ru|none|path]
 	@command -v "$(PEBBLE)" >/dev/null 2>&1 || { echo 'Pebble CLI is required' >&2; exit 1; }
 	cd app && PATH="$(NODE_BIN):$$PATH" TB_DIAG=1 pebble build
 	TB_DIAG=1 python3 .github/scripts/validate_pbw.py app/build/app.pbw
+	-"$(PEBBLE)" kill >/dev/null 2>&1
 	PATH="$(NODE_BIN):$$PATH" PEBBLE_SDK_VERSION="$(PEBBLE_SDK_VERSION)" bash tests/emulator/read_path.sh "$(PLATFORM)"
 	PATH="$(NODE_BIN):$$PATH" PEBBLE_SDK_VERSION="$(PEBBLE_SDK_VERSION)" bash tests/emulator/send_path.sh "$(PLATFORM)"
 	PATH="$(NODE_BIN):$$PATH" PEBBLE_SDK_VERSION="$(PEBBLE_SDK_VERSION)" bash tests/emulator/media_path.sh "$(PLATFORM)"
+	PATH="$(NODE_BIN):$$PATH" PEBBLE_SDK_VERSION="$(PEBBLE_SDK_VERSION)" bash tests/emulator/sync_path.sh "$(PLATFORM)"
 	python3 tests/emulator/diag_summary.py "$(PLATFORM)" tests/emulator/diag-baseline.json app/build/emulator/$(PLATFORM)/diag-summary.json \
 		app/build/emulator/$(PLATFORM)/diag.log app/build/emulator/$(PLATFORM)/diag-connecting.log app/build/emulator/$(PLATFORM)/send/diag.log \
 		app/build/emulator/$(PLATFORM)/media/diag.log app/build/emulator/$(PLATFORM)/serial.log app/build/emulator/$(PLATFORM)/send/serial.log \
-		app/build/emulator/$(PLATFORM)/media/serial.log
+		app/build/emulator/$(PLATFORM)/media/serial.log app/build/emulator/$(PLATFORM)/sync/diag.log app/build/emulator/$(PLATFORM)/sync/serial.log
 	@echo 'app/build/app.pbw is now a TB_DIAG build; run make app-build before installing on a watch'
 
 app-screens: ## Screenshot cases in QEMU against the mock API and join them into one sheet per watch: PLATFORM="emery,gabbro" SCREENS="compose,reply" (see SCREENS=list) [LANG_PACK=ru|none|path]

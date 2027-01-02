@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -169,7 +170,7 @@ func TestRejectsUntrustedInputSafely(t *testing.T) {
 }
 
 func TestLargeSourcesStayWithinTheirMemory(t *testing.T) {
-	input := encode(t, screenshot(3000, 3000))
+	input := encode(t, screenshot(2000, 2000))
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -182,8 +183,18 @@ func TestLargeSourcesStayWithinTheirMemory(t *testing.T) {
 	if result.Class != "graphic" {
 		t.Fatalf("a reduced screenshot was classified as %s", result.Class)
 	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 48<<20 {
-		t.Fatalf("a 9 megapixel render allocated %d MiB", allocated>>20)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32<<20 {
+		t.Fatalf("a 4 megapixel render allocated %d MiB", allocated>>20)
+	}
+	over := append([]byte(nil), input...)
+	for index := 0; index+8 < len(over); index++ {
+		if over[index] == 0xFF && over[index+1] == 0xC0 {
+			over[index+5], over[index+6], over[index+7], over[index+8] = 0x07, 0xD0, 0x07, 0xD1
+			break
+		}
+	}
+	if _, err := Render(context.Background(), over, gabbro); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("2000x2001 is over the source limit, got %v", err)
 	}
 	wide := append([]byte(nil), input...)
 	for index := 0; index+8 < len(wide); index++ {
@@ -194,6 +205,78 @@ func TestLargeSourcesStayWithinTheirMemory(t *testing.T) {
 	}
 	if _, err := Render(context.Background(), wide, gabbro); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("5000x4000 is over the pixel limit, got %v", err)
+	}
+}
+
+func TestDecodesTheJpegVariantsTelegramServes(t *testing.T) {
+	for _, name := range []string{"progressive", "grayscale", "full_chroma", "cmyk"} {
+		input, err := os.ReadFile("testdata/" + name + ".jpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range []Spec{emery, gabbro} {
+			result, err := Render(context.Background(), input, spec)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			check(t, name, result, spec)
+		}
+	}
+}
+
+func TestOnlyOneLargeSourceIsDecodedAtATime(t *testing.T) {
+	large, err := os.ReadFile("testdata/progressive.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeDecode <- struct{}{}
+	waiting, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := Render(waiting, large, emery); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a second large decode did not wait for the first, got %v", err)
+	}
+	if _, err := Render(context.Background(), encode(t, landscape(640, 480)), emery); err != nil {
+		t.Fatalf("a small source waited for a large one: %v", err)
+	}
+	<-largeDecode
+	if _, err := Render(context.Background(), large, emery); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type countdown struct {
+	context.Context
+	remaining *int
+}
+
+func (c countdown) Err() error {
+	*c.remaining--
+	if *c.remaining < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestCancellationIsCheckedInsideTheWork(t *testing.T) {
+	input := encode(t, landscape(1200, 900))
+	finished := 0
+	for checks := 0; checks < 4000; checks += 97 {
+		remaining := checks
+		_, err := Render(countdown{context.Background(), &remaining}, input, gabbro)
+		if err == nil {
+			finished++
+			continue
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("after %d checks: %v", checks, err)
+		}
+	}
+	if finished == 0 {
+		t.Fatal("the render never completed")
+	}
+	remaining := 900
+	if _, err := Render(countdown{context.Background(), &remaining}, input, gabbro); !errors.Is(err, context.Canceled) {
+		t.Fatal("a cancellation during the conversion was not noticed")
 	}
 }
 

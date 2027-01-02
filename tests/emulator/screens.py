@@ -129,10 +129,8 @@ class Run:
                 return
 
     def storage(self):
-        directory = Path(os.path.expanduser(f"~/Library/Application Support/Pebble SDK/{self.sdk}/{self.platform}"))
-        if not directory.is_dir():
-            directory = Path(os.path.expanduser(f"~/.pebble-sdk/{self.sdk}/{self.platform}"))
-        directory = directory / "localstorage"
+        base = Path(os.path.expanduser("~/Library/Application Support/Pebble SDK" if sys.platform == "darwin" else "~/.pebble-sdk"))
+        directory = base / self.sdk / self.platform / "localstorage"
         directory.mkdir(parents=True, exist_ok=True)
         for suffix in ("", ".dat", ".dir", ".bak"):
             (directory / f"{UUID}{suffix}").unlink(missing_ok=True)
@@ -513,7 +511,7 @@ def main():
                                      epilog=listing(), formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--platform", default="emery", help="comma-separated: emery, gabbro; default emery")
     parser.add_argument("--screens", default="all", help="comma-separated case or screen names (default all)")
-    parser.add_argument("--sdk", default=os.environ.get("PEBBLE_SDK_VERSION", "4.33.1"))
+    parser.add_argument("--sdk", default=os.environ.get("PEBBLE_SDK_VERSION", "4.44"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("MOCK_PORT", "8787")))
     parser.add_argument("--pbw", type=Path, default=ROOT / "app/build/app.pbw")
     parser.add_argument("--list", action="store_true", help="print platforms, cases and screens")

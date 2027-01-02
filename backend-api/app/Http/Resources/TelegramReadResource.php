@@ -19,14 +19,14 @@ final class TelegramReadResource extends ApiResource
                 $data['item'] = $kind === 'chat' ? self::chat($item) : self::message($item);
             }
         } elseif ($kind === 'media') {
-            $data = self::pick($data, ['state', 'retry_after', 'index', 'count', 'item_message_id', 'has_spoiler', 'rendition']);
+            $data = self::pick($data, ['state', 'retry_after', 'index', 'count', 'item_message_id', 'has_spoiler', 'variant', 'unchanged', 'rendition']);
             if (is_array($data['rendition'] ?? null)) {
                 $data['rendition'] = self::pick(Values::object($data['rendition']), ['tag', 'width', 'height', 'shape', 'format', 'crc32', 'bytes_base64']);
             }
         } elseif ($kind === 'interest') {
             $data = self::pick($data, ['active', 'expires_in', 'expires_in_seconds', 'lease_seconds', 'released', 'chat_id']);
         } else {
-            $data = self::pick($data, ['items', 'events', 'stale', 'partial', 'has_more', 'next_cursor', 'retry_cursor', 'updates_cursor', 'observed_at', 'source', 'cursor', 'refresh', 'connection', 'local_exhausted', 'fallback_reason', 'unread', 'status']);
+            $data = self::pick($data, ['items', 'missing', 'events', 'stale', 'partial', 'has_more', 'next_cursor', 'retry_cursor', 'updates_cursor', 'observed_at', 'source', 'cursor', 'refresh', 'connection', 'local_exhausted', 'fallback_reason', 'unread', 'status', 'authorization_generation']);
             if (is_array($data['unread'] ?? null)) {
                 $data['unread'] = self::pick(Values::object($data['unread']), ['chats', 'messages']);
             }
@@ -54,7 +54,7 @@ final class TelegramReadResource extends ApiResource
      * @return array<string, mixed> */
     private static function event(array $value): array
     {
-        $value = self::pick($value, ['type', 'chat_id', 'message_id', 'sequence', 'field', 'operation_id', 'state', 'error', 'retryable', 'reply_dropped', 'connection']);
+        $value = self::pick($value, ['type', 'chat_id', 'message_id', 'temporary_message_id', 'sequence', 'field', 'list', 'index', 'operation_id', 'state', 'error', 'retryable', 'reply_dropped', 'connection']);
         if (is_array($value['error'] ?? null)) {
             $value['error'] = self::pick(Values::object($value['error']), ['code', 'retry_after']);
         }

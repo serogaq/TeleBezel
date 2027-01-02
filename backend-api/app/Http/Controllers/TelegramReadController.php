@@ -40,7 +40,7 @@ final class TelegramReadController extends Controller
 
     public function media(string $uuid, string $chatId, string $messageId, MediaRequest $request, TelegramMediaService $service): JsonResponse
     {
-        return (new TelegramReadResource($service->media($uuid, $chatId, $messageId, $request->inputData(), RequestContext::requestId($request)), 'media'))->respond(RequestContext::requestId($request));
+        return (new TelegramReadResource($service->media($uuid, $chatId, $messageId, $request->inputData(), RequestContext::principal($request), RequestContext::requestId($request)), 'media'))->respond(RequestContext::requestId($request));
     }
 
     public function updates(string $uuid, ListUpdatesRequest $request, TelegramReadService $service): JsonResponse

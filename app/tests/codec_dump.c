@@ -50,7 +50,7 @@ int main(void) {
       } else if (type == TB_RECORD_STATUS) {
         TbStatusRecord record;
         if (!tb_codec_status(&body, &record)) { printf("{\"error\":\"status\"}\n"); return 1; }
-        printf("{\"type\":\"status\",\"connection\":%d,\"proxy\":%d}\n", record.connection, record.proxy);
+        printf("{\"type\":\"status\",\"connection\":%d,\"proxy\":%d,\"flags\":%d,\"code\":%d}\n", record.connection, record.proxy, record.flags, record.code);
       } else if (type == TB_RECORD_CHAT) {
         TbChatRecord record;
         if (!tb_codec_chat(&body, &record)) { printf("{\"error\":\"chat\"}\n"); return 1; }
@@ -117,6 +117,30 @@ int main(void) {
         print_span("message", record.message);
         printf(",");
         print_span("title", record.title);
+        printf("}\n");
+      } else if (type == TB_RECORD_BATCH) {
+        TbBatchRecord record;
+        if (!tb_codec_batch(&body, &record)) { printf("{\"error\":\"batch\"}\n"); return 1; }
+        printf("{\"type\":\"batch\",\"instance\":%lu,\"view\":%d,\"list\":%d,", (unsigned long)record.instance, record.view, record.list);
+        print_span("account", record.account);
+        printf(",");
+        print_span("chat", record.chat);
+        printf("}\n");
+      } else if (type == TB_RECORD_CHAT_AT) {
+        uint16_t index = 0;
+        if (!tb_codec_chat_at(&body, &index)) { printf("{\"error\":\"chat_at\"}\n"); return 1; }
+        printf("{\"type\":\"chat_at\",\"index\":%d}\n", index);
+      } else if (type == TB_RECORD_REMOVE) {
+        TbSpan id;
+        if (!tb_codec_remove(&body, &id)) { printf("{\"error\":\"remove\"}\n"); return 1; }
+        printf("{\"type\":\"remove\",");
+        print_span("id", id);
+        printf("}\n");
+      } else if (type == TB_RECORD_INVALIDATE) {
+        TbInvalidateRecord record;
+        if (!tb_codec_invalidate(&body, &record)) { printf("{\"error\":\"invalidate\"}\n"); return 1; }
+        printf("{\"type\":\"invalidate\",\"view\":%d,\"reason\":%d,\"index\":%d,", record.view, record.reason, record.index);
+        print_span("message", record.message);
         printf("}\n");
       } else if (type == TB_RECORD_TEXT) {
         TbSpan text;

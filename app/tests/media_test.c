@@ -178,5 +178,32 @@ int main(void) {
   tb_media_close(&media);
   assert(media.phase == TB_MEDIA_NONE && media.account[0] == '\0');
   tb_media_load(&media);
+
+  tb_media_bind(&media, ACCOUNT, "-42", "82", TB_MEDIA_FLAG_IMAGE | TB_MEDIA_FLAG_ALBUM, 3);
+  tb_media_show(&media, 1);
+  tb_media_bind(&media, ACCOUNT, "-42", "82", TB_MEDIA_FLAG_IMAGE | TB_MEDIA_FLAG_ALBUM, 4);
+  assert(media.count == 4 && media.index == 1);
+  tb_media_bind(&media, ACCOUNT, "-42", "82", TB_MEDIA_FLAG_IMAGE | TB_MEDIA_FLAG_ALBUM | TB_MEDIA_FLAG_SPOILER, 4);
+  assert(media.phase == TB_MEDIA_SPOILER && !tb_media_has_image(&media));
+  tb_media_reveal(&media);
+  sends = fake.sends;
+  tb_media_invalidate(&media, 0, TB_INVALIDATE_CHANGED);
+  assert(media.phase != TB_MEDIA_CHANGED && fake.sends == sends);
+  tb_media_invalidate(&media, 1, TB_INVALIDATE_CHANGED);
+  assert(media.phase == TB_MEDIA_CHANGED && !tb_media_has_image(&media) && !media.reveal);
+  tb_media_load(&media);
+  assert(media.phase == TB_MEDIA_LOADING && fake.sends > sends);
+  sequence = fake_last_sequence(&fake);
+  Buf pending_info = {0};
+  begin(&pending_info, TB_RECORD_MEDIA_INFO);
+  put8(&pending_info, TB_MEDIA_STATE_DOWNLOADING); put8(&pending_info, 1); put8(&pending_info, 4); put8(&pending_info, 0); put32(&pending_info, 0); put32(&pending_info, 0);
+  put16(&pending_info, 5); putstr8(&pending_info, "82");
+  end(&pending_info);
+  deliver(&layer, sequence, TB_RESULT_OK, 0, &pending_info, 0, 1);
+  assert(media.phase == TB_MEDIA_WAITING);
+  sends = fake.sends;
+  tb_media_invalidate(&media, 1, TB_INVALIDATE_READY);
+  assert(media.phase == TB_MEDIA_LOADING && fake.sends == sends + 1);
+  tb_media_close(&media);
   return 0;
 }

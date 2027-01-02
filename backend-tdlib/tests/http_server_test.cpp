@@ -164,6 +164,43 @@ TEST_F(HttpServerTest, InterestPrincipalMustBeAKnownTypeAndUuid) {
   ASSERT_EQ(read.status, 422);
 }
 
+TEST_F(HttpServerTest, JournalReadsKeepTheirOwnSlots) {
+  transport->emit_state(1, td_api::make_object<td_api::authorizationStateReady>());
+  const auto updates = "/internal/v1/accounts/" + uuid + "/updates";
+  for (int attempt = 0; attempt < 100 && exchange(port, "GET", updates, config.internal_token).status != 200; ++attempt)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  transport->queue_response(td_api::getChatHistory::ID, nullptr);
+  transport->queue_response(td_api::getChatHistory::ID, nullptr);
+  const auto history = "/internal/v1/accounts/" + uuid +
+                       "/chats/42/messages?principal_type=device&principal_id=" + device +
+                       "&view_id=90112233-4455-4677-8899-aabbccddeeff";
+  std::vector<std::future<int>> reads;
+  for (int index = 0; index < 2; ++index)
+    reads.push_back(std::async(
+        std::launch::async, [this, history] { return exchange(port, "GET", history, config.internal_token).status; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  ASSERT_EQ(exchange(port, "GET", history, config.internal_token).status, 503) << "history reads are limited";
+  const auto started = std::chrono::steady_clock::now();
+  ASSERT_EQ(exchange(port, "GET", updates, config.internal_token).status, 200);
+  ASSERT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(500));
+  for (auto &read : reads)
+    ASSERT_EQ(read.get(), 200);
+}
+
+TEST_F(HttpServerTest, HistorySelectorsAreExclusiveAndBounded) {
+  const auto base = "/internal/v1/accounts/" + uuid +
+                    "/chats/42/messages?principal_type=device&principal_id=" + device +
+                    "&view_id=90112233-4455-4677-8899-aabbccddeeff";
+  std::string many = "1";
+  for (int id = 2; id <= 21; ++id)
+    many += "," + std::to_string(id);
+  for (const auto &query :
+       {std::string("&ids=") + many, std::string("&ids=5,5"), std::string("&ids=0"), std::string("&ids=5&cursor=x"),
+        std::string("&ids=5&before_message_id=9"), std::string("&before_message_id=0"),
+        std::string("&before_message_id=-3"), std::string("&ids=")})
+    ASSERT_EQ(exchange(port, "GET", base + query, config.internal_token).status, 422) << query;
+}
+
 TEST_F(HttpServerTest, MediaParametersAreValidatedBeforeReachingTelegram) {
   const auto base = "/internal/v1/accounts/" + uuid + "/chats/42/messages/7/media";
   for (const auto *query :

@@ -2,13 +2,9 @@
 var assert = require('assert');
 var Buffer = require('buffer').Buffer;
 var protocol = require('../src/pkjs/lib/protocol.generated');
-var settings = require('../src/pkjs/lib/settings');
-var text = require('../src/pkjs/lib/text');
 var codecFactory = require('../src/pkjs/lib/codec');
 var media = require('../src/pkjs/lib/media');
-var leasesFactory = require('../src/pkjs/lib/leases');
-var transportFactory = require('../src/pkjs/lib/transport');
-var readerFactory = require('../src/pkjs/lib/reader');
+var stackFactory = require('./helpers/stack');
 var decode = require('./helpers/decode');
 var tbi = require('./helpers/tbi');
 
@@ -93,45 +89,10 @@ var resumed = media.chunks(codec, info, image, 1000, 400);
 assert.strictEqual(decode.decode(protocol, resumed[0])[1].offset, 1000);
 assert.strictEqual(media.chunks(codec, info, [], 0, 400).length, 1);
 
-function harness() {
-  var memory = {};
-  var storage = {getItem: function(key) { return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : null; }, setItem: function(key, value) { memory[key] = String(value); }, removeItem: function(key) { delete memory[key]; }};
-  settings.save(storage, {address: 'tg.example:443', ssl: true, token: 'tb_' + new Array(44).join('a')});
-  var messages = [];
-  var held = [];
-  var pebble = {hold: false, sendAppMessage: function(message, success) {
-    messages.push(message);
-    if (this.hold) { held.push(success); } else { success(); }
-  }};
-  var calls = [];
-  var clock = {now: 1000, timers: []};
-  function api(name) {
-    return function() {
-      var args = Array.prototype.slice.call(arguments);
-      var call = {name: name, args: args, callback: args[args.length - 1], aborted: false};
-      calls.push(call);
-      return {abort: function() { call.aborted = true; }};
-    };
-  }
-  var fakeApi = {media: api('media'), preferences: api('preferences'), accounts: api('accounts'), releaseInterest: api('releaseInterest')};
-  var transport = transportFactory.create(pebble);
-  var reader = readerFactory.create({api: fakeApi, settings: settings, storage: storage, protocol: protocol, codec: codec, text: text, transport: transport,
-    leases: leasesFactory.create(storage, function() { return 0.5; }), now: function() { return clock.now; },
-    setTimeout: function(callback, delay) { var timer = {callback: callback, at: clock.now + delay}; clock.timers.push(timer); return timer; },
-    clearTimeout: function(timer) { clock.timers = clock.timers.filter(function(item) { return item !== timer; }); }});
-  reader.setInboxSize(4096);
-  return {
-    reader: reader, calls: calls, messages: messages, pebble: pebble, held: held, transport: transport,
-    request: function(payload) { reader.handle(payload); },
-    last: function() { return calls[calls.length - 1]; },
-    advance: function(ms) {
-      clock.now += ms;
-      var due = clock.timers.filter(function(timer) { return timer.at <= clock.now; });
-      clock.timers = clock.timers.filter(function(timer) { return timer.at > clock.now; });
-      due.forEach(function(timer) { timer.callback(); });
-    },
-    response: function(sequence) { return decode.collect(protocol, messages, sequence); }
-  };
+function harness(hold) {
+  var stack = stackFactory.create({inbox: 4096, ack: !hold});
+  stack.last = function() { return stack.calls[stack.calls.length - 1]; };
+  return stack;
 }
 
 function request(sequence, extra) {
@@ -141,9 +102,14 @@ function request(sequence, extra) {
   return payload;
 }
 
-function ready(bytes, tag) {
+function ready(bytes, tag, variant) {
   return {ok: true, status: 200, data: {state: 'ready', retry_after: null, index: 0, count: 2, item_message_id: '42', has_spoiler: false,
-    rendition: {tag: tag, width: 260, height: 260, shape: 'round', format: 'p4', crc32: 1, bytes_base64: Buffer.from(bytes).toString('base64')}}};
+    variant: variant || 'v' + tag, rendition: {tag: tag, width: 260, height: 260, shape: 'round', format: 'p4', crc32: 1,
+      bytes_base64: Buffer.from(bytes).toString('base64')}}};
+}
+function unchanged(variant) {
+  return {ok: true, status: 200, data: {state: 'ready', retry_after: null, index: 0, count: 2, item_message_id: '42', has_spoiler: false, variant: variant,
+    unchanged: true}};
 }
 
 function bytesOf(response) {
@@ -174,12 +140,27 @@ assert.ok(response.chunks.every(function(chunk) { return chunk.PAYLOAD.length <=
 
 var before = h.calls.length;
 h.request(request(4, {MEDIA_OFFSET: 500, MEDIA_TAG: 5}));
-assert.strictEqual(h.calls.length, before, 'a resumed transfer is served from the phone cache');
+assert.strictEqual(h.calls.length, before + 1, 'a cached image is still checked against the server');
+assert.strictEqual(h.last().args[4].known_variant, 'v5', 'the check is conditional on the cached variant');
+h.last().callback(unchanged('v5'));
 response = h.response(4);
-assert.strictEqual(response.records[1].offset, 500);
+assert.strictEqual(response.records[1].offset, 500, 'an unchanged variant resumes from the offset');
 assert.deepStrictEqual(bytesOf(response), round.slice(500));
 h.request(request(5, {MEDIA_OFFSET: 500, MEDIA_TAG: 6}));
+h.last().callback(unchanged('v5'));
 assert.strictEqual(h.response(5).records[1].offset, 0, 'a different tag starts from the beginning');
+var replaced = tbi.sample({width: 260, height: 260, canvasWidth: 260, canvasHeight: 260, shape: 1, tag: 7}).bytes;
+h.request(request(12, {MEDIA_OFFSET: 500, MEDIA_TAG: 5}));
+assert.strictEqual(h.last().args[4].known_variant, 'v5');
+h.last().callback(ready(replaced, 7, 'v7'));
+response = h.response(12);
+assert.strictEqual(response.records[0].tag, 7, 'a replaced attachment is sent whole');
+assert.strictEqual(response.records[1].offset, 0, 'a new variant never resumes the old stream');
+h.request(request(13));
+h.last().callback({ok: false, status: 0, code: 'network.unavailable', retryAfter: null, action: 'retry', data: null});
+h.advance(1000);
+h.last().callback({ok: false, status: 0, code: 'network.unavailable', retryAfter: null, action: 'retry', data: null});
+assert.strictEqual(h.response(13).code, protocol.result.backend_unavailable, 'a cached image is never shown without a check');
 
 h.request(request(6, {MEDIA_INDEX: 1}));
 h.last().callback({ok: true, status: 200, data: {state: 'preparing', retry_after: 3, index: 1, count: 2, item_message_id: '43'}});
@@ -206,20 +187,19 @@ assert.strictEqual(h.response(10).code, protocol.result.protocol_error);
 h.request(request(11, {MESSAGE_ID: '../../etc'}));
 assert.strictEqual(h.response(11).code, protocol.result.protocol_error);
 
-var slow = harness();
+var slow = harness(true);
 slow.reader.setInboxSize(600);
-slow.pebble.hold = true;
 slow.request(request(20));
 slow.last().callback(ready(round, 5));
 assert.strictEqual(slow.messages.length, 1, 'one chunk is in flight');
-slow.transport.send({RESPONSE_KIND: protocol.response.push, REQUEST_SEQ: 0, PAYLOAD: [1]}, 0);
-slow.held.shift()();
-assert.strictEqual(slow.messages[1].RESPONSE_KIND, protocol.response.push, 'a send status push does not wait for the whole image');
-slow.held.shift()();
+slow.transport.send({RESPONSE_KIND: protocol.response.batch, REQUEST_SEQ: 1, PAYLOAD: [1]}, null, 'urgent');
+slow.ackOne();
+assert.strictEqual(slow.messages[1].RESPONSE_KIND, protocol.response.batch, 'a send status does not wait for the whole image');
+slow.ackOne();
 slow.request({REQUEST_KIND: protocol.request.media_cancel, REQUEST_SEQ: 21});
-slow.held.shift()();
-assert.deepStrictEqual(slow.messages.map(function(message) { return message.REQUEST_SEQ; }), [20, 0, 20, 21], 'cancel drops queued image chunks');
-slow.held.shift()();
+slow.ackOne();
+assert.deepStrictEqual(slow.messages.map(function(message) { return message.REQUEST_SEQ; }), [20, 1, 20, 21], 'cancel drops queued image chunks');
+slow.ackOne();
 assert.strictEqual(slow.transport.pending(), 0);
 
 var aborted = harness();
@@ -231,6 +211,7 @@ aborted.reader.reset();
 assert.ok(aborted.last().aborted, 'a settings change aborts the media request');
 aborted.request(request(32));
 assert.strictEqual(aborted.calls.filter(function(item) { return item.name === 'media'; }).length, 3, 'the cache is cleared with the settings');
+assert.strictEqual(aborted.last().args[4].known_variant, undefined);
 var arrayLike = {length: 8};
 SPEC.forEach(function(value, index) { arrayLike[index] = value; });
 var normalized = require('../src/pkjs/lib/message').normalize({MEDIA_SPEC: arrayLike, PAYLOAD: {length: 2, 0: 65, 1: 66}});

@@ -11,6 +11,11 @@ final class RateLimitCacheKeys
         return 'public-api:'.$principalId;
     }
 
+    public static function sync(string $principalId): string
+    {
+        return 'public-api-sync:'.$principalId;
+    }
+
     public static function media(string $principalId): string
     {
         return 'public-api-media:'.$principalId;

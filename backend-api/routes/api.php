@@ -57,12 +57,13 @@ Route::middleware(['token', 'token-rate-limit'])->prefix('/v1')->whereUuid('id')
             Route::get('/{uuid}/chats/{chatId}/messages', [TelegramReadController::class, 'messages']);
             Route::get('/{uuid}/chats/{chatId}/messages/{messageId}', [TelegramReadController::class, 'message']);
             Route::get('/{uuid}/chats/{chatId}/messages/{messageId}/media', [TelegramReadController::class, 'media'])->name('media');
-            Route::get('/{uuid}/updates', [TelegramReadController::class, 'updates']);
+            Route::get('/{uuid}/updates', [TelegramReadController::class, 'updates'])->name('updates');
             Route::put('/{uuid}/chats/{chatId}/interests/{viewId}', [TelegramReadController::class, 'putInterest']);
             Route::delete('/{uuid}/chats/{chatId}/interests/{viewId}', [TelegramReadController::class, 'deleteInterest']);
         });
         Route::middleware('permission:messages.send')->group(function (): void {
             Route::post('/{uuid}/chats/{chatId}/messages', [TelegramSendController::class, 'send'])->middleware('account-rate-limit:send');
+            Route::get('/{uuid}/sends', [TelegramSendController::class, 'lookup']);
             Route::get('/{uuid}/sends/{operationId}', [TelegramSendController::class, 'status']);
         });
         Route::middleware('permission:accounts.manage')->group(function (): void {

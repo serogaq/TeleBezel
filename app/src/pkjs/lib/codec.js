@@ -59,7 +59,17 @@ function create(protocol) {
       return record(types.summary, body.bytes);
     },
     status: function(value) {
-      return record(types.status, new Writer().u8(value.connection).u8(value.proxy ? 1 : 0).bytes);
+      return record(types.status, new Writer().u8(value.connection).u8(value.proxy ? 1 : 0).u8(value.flags || 0).u8(value.code || 0).bytes);
+    },
+    batch: function(value) {
+      return record(types.batch, new Writer().u32(value.instance).ascii8(value.account || '').u8(value.view).u8(value.list || 0)
+        .ascii8(value.chat || '').bytes);
+    },
+    chatAt: function(index) { return record(types.chat_at, new Writer().u16(index).bytes); },
+    remove: function(id) { return record(types.remove, new Writer().ascii8(id).bytes); },
+    invalidate: function(value) {
+      return record(types.invalidate, new Writer().u8(value.view).u8(value.reason || 0).ascii8(value.chat || '').ascii8(value.message || '')
+        .u8(value.index || 0).bytes);
     },
     chat: function(value, textLimit) {
       var body = new Writer()

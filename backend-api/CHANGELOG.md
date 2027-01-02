@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `/updates` has its own limit of 120 requests per minute per token and a 2 s
+  adapter timeout.
+- Media requests finish within 12 s, take one media slot per API instance and
+  render each rendition once (single-flight); access is checked again after a
+  render.
+
 ### Added
 
+- `GET .../sends?key=`: find a send by its `Idempotency-Key` without creating
+  one.
+- `GET .../messages?ids=` (up to 20, with `missing`) and `before_message_id`.
+- `unread` and `media` event groups on `/updates`; `authorization_generation`
+  on accounts; `temporary_message_id` on send events.
+- Media answers carry `variant`; `known_variant` answers `unchanged` without
+  bytes.
 - `GET .../messages/{message}/media`: a message or album item prepared for the
   watch that asks (screen, shape, memory budget, bit depths), with states for
   downloads, spoilers, restrictions and unsupported media, a rendition cache on

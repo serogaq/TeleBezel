@@ -1,3 +1,4 @@
+#include "app.h"
 #include "history_window.h"
 #include <string.h>
 #include "diag.h"
@@ -250,6 +251,7 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *c
 static void remember(TbHistoryWindow *view, uint16_t row) {
   view->selected_row = row;
   view->follow_bottom = row >= newest_row(view);
+  view->history->follow = view->follow_bottom;
   if (is_message(view, row)) {
     strncpy(view->selected_id, view->history->items[row - ROW_FIRST_MESSAGE].id, sizeof(view->selected_id) - 1);
     view->selected_id[sizeof(view->selected_id) - 1] = '\0';
@@ -281,6 +283,7 @@ static void selection_changed(MenuLayer *menu, MenuIndex now, MenuIndex before, 
   (void)menu; (void)before;
   TbHistoryWindow *view = context;
   if (view->restoring) { return; }
+  tb_app_activity();
   remember(view, now.row);
   if (now.row == ROW_TOP && view->history->loaded && view->history->top == TB_TOP_MORE) { tb_history_load_older(view->history); }
 }
@@ -335,7 +338,7 @@ static void pull_changed(void *context) {
 
 static void pull_trigger(void *context) {
   TbHistoryWindow *view = context;
-  view->follow_bottom = true;
+  tb_history_window_follow(view);
   tb_history_refresh(view->history);
 }
 
@@ -468,14 +471,13 @@ static void window_unload(Window *window) {
 
 static void window_appear(Window *window) {
   TbHistoryWindow *view = window_get_user_data(window);
-  tb_history_set_active(view->history, true);
+  tb_app_appeared();
   tb_notify_view_refresh(&view->notice);
   tb_touch_attach(&view->touch);
 }
 
 static void window_disappear(Window *window) {
   TbHistoryWindow *view = window_get_user_data(window);
-  tb_history_set_active(view->history, false);
   tb_pull_reset(&view->pull);
   s_pull_level = 0;
   tb_notify_focus(view->notice.notify, false);
@@ -512,6 +514,7 @@ void tb_history_window_reset(TbHistoryWindow *view) {
   view->anchor_id[0] = '\0';
   view->selected_row = 0;
   view->follow_bottom = true;
+  view->history->follow = true;
   view->placed = false;
 }
 
@@ -526,4 +529,7 @@ void tb_history_window_reload(TbHistoryWindow *view) {
 
 void tb_history_window_set_send(TbHistoryWindow *view, uint8_t send) { view->send = send; }
 
-void tb_history_window_follow(TbHistoryWindow *view) { view->follow_bottom = true; }
+void tb_history_window_follow(TbHistoryWindow *view) {
+  view->follow_bottom = true;
+  view->history->follow = true;
+}

@@ -36,6 +36,7 @@ private:
   TdRuntime &runtime_;
   AccountReadLimiter work_{worker_threads - reserved_threads};
   AccountReadLimiter reads_{2};
+  AccountReadLimiter journal_{2};
   AccountReadLimiter controls_{3};
   httplib::Server server_;
 };

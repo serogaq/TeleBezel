@@ -25,11 +25,14 @@ const PipelineVersion = "1"
 const (
 	MaxInputBytes = 5 << 20
 	MaxSide       = 8192
-	MaxPixels     = 16_000_000
+	MaxPixels     = 4_000_000
+	LargePixels   = 1_000_000
 	MaxBudget     = 28672
 	MinBudget     = 2048
 	MaxCanvas     = 260
 )
+
+var largeDecode = make(chan struct{}, 1)
 
 var (
 	ErrUnsupported = errors.New("media.unsupported")
@@ -103,6 +106,17 @@ func Render(ctx context.Context, input []byte, spec Spec) (result Result, err er
 		config.Width*config.Height > MaxPixels {
 		return result, ErrTooLarge
 	}
+	if config.Width*config.Height > LargePixels {
+		select {
+		case largeDecode <- struct{}{}:
+			defer func() { <-largeDecode }()
+		case <-ctx.Done():
+			return result, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	decoded, err := jpeg.Decode(bytes.NewReader(input))
 	if err != nil {
 		return result, ErrUnsupported
@@ -111,7 +125,10 @@ func Render(ctx context.Context, input []byte, spec Spec) (result Result, err er
 		return result, err
 	}
 	width, height := fit(config.Width, config.Height, spec.Width, spec.Height)
-	source, class := linear(decoded)
+	source, class, err := linear(ctx, decoded)
+	if err != nil {
+		return result, err
+	}
 	plans := plan(spec, class)
 	digest := sha256.Sum256(append(append([]byte(PipelineVersion+"|"), input...), []byte(fmt.Sprintf("|%+v", spec))...))
 	tag := binary.LittleEndian.Uint32(digest[:4]) | 1
@@ -124,9 +141,18 @@ func Render(ctx context.Context, input []byte, spec Spec) (result Result, err er
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		pixels := resample(source, w, h)
-		palette := choosePalette(pixels, 1<<choice.bits, class == "graphic")
-		indices := quantize(pixels, w, h, palette, class == "photo")
+		pixels, err := resample(ctx, source, w, h)
+		if err != nil {
+			return result, err
+		}
+		palette, err := choosePalette(ctx, pixels, 1<<choice.bits, class == "graphic")
+		if err != nil {
+			return result, err
+		}
+		indices, err := quantize(ctx, pixels, w, h, palette, class == "photo")
+		if err != nil {
+			return result, err
+		}
 		data, err := tbi.Encode(&tbi.Image{Bits: choice.bits, Shape: spec.Shape, Width: w, Height: h, CanvasWidth: spec.Width,
 			CanvasHeight: spec.Height, Tag: tag, Palette: pebbleBytes(palette), Pixels: indices})
 		if err != nil {
@@ -243,7 +269,7 @@ func pixels(img image.Image) func(x, y int) (uint8, uint8, uint8) {
 }
 
 // linear converts once into linear light so averaging does not darken edges.
-func linear(img image.Image) (plane, string) {
+func linear(ctx context.Context, img image.Image) (plane, string, error) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	factor := 1
@@ -257,6 +283,9 @@ func linear(img image.Image) (plane, string) {
 	colours := map[uint32]bool{}
 	flat, total := 0, 0
 	for y := 0; y < height; y++ {
+		if err := ctx.Err(); err != nil {
+			return result, "", err
+		}
 		row := (y / factor) * result.width
 		sampled := y%step == 0
 		var previous uint32
@@ -290,18 +319,21 @@ func linear(img image.Image) (plane, string) {
 		}
 	}
 	if total > 0 && float64(flat)/float64(total) > 0.6 && len(colours) < 512 {
-		return result, "graphic"
+		return result, "graphic", nil
 	}
-	return result, "photo"
+	return result, "photo", nil
 }
 
 // resample averages the source area behind each target pixel (downscaling)
 // or interpolates bilinearly (upscaling), and returns sRGB values in 0..1.
-func resample(source plane, width, height int) []float32 {
+func resample(ctx context.Context, source plane, width, height int) ([]float32, error) {
 	out := make([]float32, width*height*3)
 	scaleX := float64(source.width) / float64(width)
 	scaleY := float64(source.height) / float64(height)
 	for y := 0; y < height; y++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for x := 0; x < width; x++ {
 			var sum [3]float64
 			if scaleX >= 1 && scaleY >= 1 {
@@ -341,7 +373,7 @@ func resample(source plane, width, height int) []float32 {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 type rgb [3]float32
@@ -380,7 +412,7 @@ var all = func() (indices []int) {
 
 // choosePalette picks up to `size` of the 64 watch colours with a few rounds
 // of k-means whose centres are snapped back to displayable colours.
-func choosePalette(pixels []float32, size int, exact bool) []int {
+func choosePalette(ctx context.Context, pixels []float32, size int, exact bool) ([]int, error) {
 	counts := make([]int, 64)
 	for offset := 0; offset < len(pixels); offset += 3 {
 		index, _ := nearest(rgb{pixels[offset], pixels[offset+1], pixels[offset+2]}, all)
@@ -394,13 +426,16 @@ func choosePalette(pixels []float32, size int, exact bool) []int {
 	}
 	sort.SliceStable(used, func(a, b int) bool { return counts[used[a]] > counts[used[b]] })
 	if len(used) <= size {
-		return used
+		return used, nil
 	}
 	palette := append([]int(nil), used[:size]...)
 	if exact {
-		return palette
+		return palette, nil
 	}
 	for round := 0; round < 6; round++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		sums := make([][4]float64, size)
 		for offset := 0; offset < len(pixels); offset += 3 {
 			value := rgb{pixels[offset], pixels[offset+1], pixels[offset+2]}
@@ -438,16 +473,19 @@ func choosePalette(pixels []float32, size int, exact bool) []int {
 		}
 		palette = next
 	}
-	return palette
+	return palette, nil
 }
 
 // quantize maps pixels to palette indices; photos use serpentine
 // Floyd-Steinberg with damped error, text and diagrams stay undithered.
-func quantize(pixels []float32, width, height int, palette []int, dither bool) []uint8 {
+func quantize(ctx context.Context, pixels []float32, width, height int, palette []int, dither bool) ([]uint8, error) {
 	const damping = 0.8
 	out := make([]uint8, width*height)
 	work := append([]float32(nil), pixels...)
 	for y := 0; y < height; y++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		forward := y%2 == 0
 		for step := 0; step < width; step++ {
 			x := step
@@ -481,7 +519,7 @@ func quantize(pixels []float32, width, height int, palette []int, dither bool) [
 			spread(1, 1, 1.0/16)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func pebbleBytes(palette []int) []byte {

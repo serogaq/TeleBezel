@@ -1,3 +1,4 @@
+#include "app.h"
 #include "chats_window.h"
 #include <stdlib.h>
 #include <string.h>
@@ -143,6 +144,7 @@ static int16_t pull_gap(void) { return (int16_t)((int32_t)s_pull_level * (PULL_M
 #endif
 
 static TbIcon status_icon(const TbConnection *connection) {
+  if (connection->stale) { return TB_ICON_ALERT; }
   if (!connection->known || connection->state == TB_CONNECTION_CONNECTING) { return TB_ICON_LOADER; }
   return connection->state == TB_CONNECTION_UPDATING ? TB_ICON_DOWNLOAD : TB_ICON_CHECK_11;
 }
@@ -354,19 +356,19 @@ static void draw_segment(GContext *ctx, const TbSegment *value, GRect box, GText
 
 static void bar_segments(TbChatsWindow *view, TbSegment *left, TbSegment *middle, TbSegment *right) {
   const TbChats *chats = view->chats;
-  static char updated[32];
-  static char clock[12];
-  static char counter[12];
+  char *updated = tb_scratch(TB_SCRATCH_CONTENT);
+  char *clock = updated + 32;
+  char *counter = updated + 44;
   updated[0] = '\0';
   const time_t now = time(NULL);
   if (chats->loaded) {
     const int32_t elapsed = (int32_t)(chats->ports.now(chats->ports.context) - chats->loaded_at);
     const time_t age = elapsed > 0 ? elapsed / 1000 : 0;
-    tb_format_ago(updated, sizeof(updated), view->strings, now - age, now, clock_is_24h_style());
+    tb_format_ago(updated, 32, view->strings, now - age, now, clock_is_24h_style());
   }
-  tb_format_clock(clock, sizeof(clock), now, clock_is_24h_style());
+  tb_format_clock(clock, 12, now, clock_is_24h_style());
   const bool messages = view->unread_mode == TB_UNREAD_MODE_MESSAGES;
-  tb_format_count(counter, sizeof(counter), messages ? chats->unread_messages : chats->unread_chats);
+  tb_format_count(counter, 12, messages ? chats->unread_messages : chats->unread_chats);
   *left = segment(TB_ICON_REFRESH, updated);
   *middle = segment(status_icon(view->connection), clock);
   *right = segment(messages ? TB_ICON_MESSAGES : TB_ICON_CHATS, counter);
@@ -612,6 +614,8 @@ static void select_long_click(MenuLayer *menu, MenuIndex *index, void *context) 
 static void selection_changed(MenuLayer *menu, MenuIndex now, MenuIndex before, void *context) {
   (void)menu; (void)before;
   TbChatsWindow *view = context;
+  if (view->restoring) { return; }
+  tb_app_activity();
   remember(view, now.row);
   if (is_tail(view, now.row) && view->chats->tail == TB_TAIL_MORE) { tb_chats_load_more(view->chats); }
 }
@@ -629,6 +633,7 @@ static void restore(TbChatsWindow *view) {
   const uint16_t total = row_count(view);
   if (row >= total) { row = total - 1; }
   view->selected_row = row;
+  view->restoring = true;
 #if defined(PBL_ROUND)
   menu_layer_set_selected_index(view->menu, (MenuIndex){0, row}, MenuRowAlignCenter, false);
 #else
@@ -639,6 +644,7 @@ static void restore(TbChatsWindow *view) {
     menu_layer_set_selected_index(view->menu, (MenuIndex){0, row}, MenuRowAlignCenter, false);
   }
 #endif
+  view->restoring = false;
 }
 
 static void pull_changed(void *context) {
@@ -787,8 +793,8 @@ static void window_appear(Window *window) {
   TbChatsWindow *view = window_get_user_data(window);
   s_ticking = view;
   if (!s_minute) { schedule_minute(); }
-  tb_chats_set_active(view->chats, true);
   tb_connection_set_active(view->connection, true);
+  tb_app_appeared();
   tb_touch_attach(&view->touch);
 }
 
@@ -799,7 +805,6 @@ static void window_disappear(Window *window) {
     s_minute = NULL;
   }
   s_ticking = NULL;
-  tb_chats_set_active(view->chats, false);
   tb_connection_set_active(view->connection, false);
   tb_pull_reset(&view->pull);
   s_pull_level = 0;
@@ -846,7 +851,9 @@ void tb_chats_window_reset(TbChatsWindow *view) {
 
 void tb_chats_window_reload(TbChatsWindow *view) {
   if (!view->menu) { return; }
+  view->restoring = true;
   menu_layer_reload_data(view->menu);
+  view->restoring = false;
   restore(view);
   tb_notify_view_refresh(&view->notice);
 }

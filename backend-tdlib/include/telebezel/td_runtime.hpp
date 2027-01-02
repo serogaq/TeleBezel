@@ -30,7 +30,9 @@ public:
   nlohmann::json remove(const std::string &uuid, const nlohmann::json &command);
   nlohmann::json chats(const std::string &uuid, const std::string &list, std::size_t limit, const std::string &cursor);
   nlohmann::json chat(const std::string &uuid, std::int64_t chat_id) const;
-  nlohmann::json messages(const std::string &uuid, std::int64_t chat_id, std::size_t limit, const std::string &cursor);
+  nlohmann::json messages(const std::string &uuid, std::int64_t chat_id, std::size_t limit, const std::string &cursor,
+                          std::int64_t before_message_id = 0);
+  nlohmann::json messages_by_ids(const std::string &uuid, std::int64_t chat_id, const std::vector<std::int64_t> &ids);
   nlohmann::json message(const std::string &uuid, std::int64_t chat_id, std::int64_t message_id);
   nlohmann::json media(const std::string &uuid, std::int64_t chat_id, std::int64_t message_id, std::size_t index,
                        std::int32_t min_side, bool reveal, bool bytes);

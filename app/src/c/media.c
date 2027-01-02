@@ -260,7 +260,21 @@ static TbMediaPhase initial_phase(uint8_t flags) {
 }
 
 void tb_media_bind(TbMedia *media, const char *account, const char *chat, const char *message, uint8_t flags, uint8_t count) {
-  if (tb_media_bound(media, account, chat, message)) { return; }
+  if (tb_media_bound(media, account, chat, message)) {
+    const uint8_t gained = (uint8_t)(flags & ~media->flags);
+    media->flags = flags;
+    media->count = count ? count : 1;
+    if (media->index >= media->count) {
+      tb_media_release(media);
+      media->phase = TB_MEDIA_UNAVAILABLE;
+    } else if ((gained & TB_MEDIA_FLAG_RESTRICTED) || ((gained & TB_MEDIA_FLAG_SPOILER) && !media->reveal) || !(flags & (TB_MEDIA_FLAG_IMAGE | TB_MEDIA_FLAG_RESTRICTED))) {
+      tb_media_release(media);
+      media->revealed = false;
+      media->phase = initial_phase(flags);
+    }
+    changed(media);
+    return;
+  }
   tb_media_close(media);
   strncpy(media->account, account, sizeof(media->account) - 1);
   strncpy(media->chat, chat, sizeof(media->chat) - 1);
@@ -269,6 +283,21 @@ void tb_media_bind(TbMedia *media, const char *account, const char *chat, const 
   media->count = count ? count : 1;
   media->index = 0;
   media->phase = initial_phase(flags);
+  changed(media);
+}
+
+void tb_media_invalidate(TbMedia *media, uint8_t index, uint8_t reason) {
+  if (!media->account[0] || index != media->index) { return; }
+  if (reason == TB_INVALIDATE_READY) {
+    if (media->phase == TB_MEDIA_WAITING) {
+      media->due = now(media);
+      tb_media_timer(media);
+    }
+    return;
+  }
+  tb_media_release(media);
+  media->reveal = false;
+  media->phase = (media->flags & TB_MEDIA_FLAG_RESTRICTED) ? TB_MEDIA_RESTRICTED : TB_MEDIA_CHANGED;
   changed(media);
 }
 
