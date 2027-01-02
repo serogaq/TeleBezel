@@ -22,7 +22,8 @@ const uint8_t tb_layout_prefs[] = {STR8(TbPrefsRecord, default_account), U8(TbPr
                                    U8(TbPrefsRecord, show_archive), U8(TbPrefsRecord, unread_mode), U8(TbPrefsRecord, photo_mode), F_END};
 const uint8_t tb_layout_summary[] = {U8(TbSummaryRecord, connection), U8(TbSummaryRecord, proxy), U32(TbSummaryRecord, unread_chats),
                                      U32(TbSummaryRecord, unread_messages), F_END};
-const uint8_t tb_layout_status[] = {U8(TbStatusRecord, connection), U8(TbStatusRecord, proxy), F_END};
+const uint8_t tb_layout_status[] = {U8(TbStatusRecord, connection), U8(TbStatusRecord, proxy), U8(TbStatusRecord, flags), U8(TbStatusRecord, code),
+                                    F_END};
 const uint8_t tb_layout_chat[] = {STR8(TbChatRecord, id), STR8(TbChatRecord, title), U8(TbChatRecord, type), U8(TbChatRecord, flags),
                                   U16(TbChatRecord, unread), U32(TbChatRecord, last_date), U8(TbChatRecord, preview_kind),
                                   U8(TbChatRecord, preview_action), U16(TbChatRecord, preview_duration), STR8(TbChatRecord, preview_sender),
@@ -45,6 +46,12 @@ const uint8_t tb_layout_media_info[] = {U8(TbMediaInfoRecord, state), U8(TbMedia
                                         U8(TbMediaInfoRecord, flags), U32(TbMediaInfoRecord, tag), U32(TbMediaInfoRecord, total),
                                         U16(TbMediaInfoRecord, retry_after), STR8(TbMediaInfoRecord, item), F_END};
 const uint8_t tb_layout_media_data[] = {U32(TbMediaDataRecord, offset), REST(TbMediaDataRecord, data), F_END};
+const uint8_t tb_layout_batch[] = {U32(TbBatchRecord, instance), STR8(TbBatchRecord, account), U8(TbBatchRecord, view), U8(TbBatchRecord, list),
+                                   STR8(TbBatchRecord, chat), F_END};
+const uint8_t tb_layout_chat_at[] = {F_U16, 0, F_END};
+const uint8_t tb_layout_remove[] = {F_STR8, 0, F_END};
+const uint8_t tb_layout_invalidate[] = {U8(TbInvalidateRecord, view), U8(TbInvalidateRecord, reason), STR8(TbInvalidateRecord, chat),
+                                        STR8(TbInvalidateRecord, message), U8(TbInvalidateRecord, index), F_END};
 
 void tb_cursor_init(TbCursor *cursor, const uint8_t *data, uint16_t length) {
   cursor->data = data;

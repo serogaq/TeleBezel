@@ -67,8 +67,12 @@ nlohmann::json TdRuntime::chat(const std::string &uuid, std::int64_t chat_id) co
   return impl_->reads.chat(uuid, chat_id);
 }
 nlohmann::json TdRuntime::messages(const std::string &uuid, std::int64_t chat_id, std::size_t limit,
-                                   const std::string &cursor) {
-  return impl_->reads.messages(uuid, chat_id, limit, cursor);
+                                   const std::string &cursor, std::int64_t before_message_id) {
+  return impl_->reads.messages(uuid, chat_id, limit, cursor, before_message_id);
+}
+nlohmann::json TdRuntime::messages_by_ids(const std::string &uuid, std::int64_t chat_id,
+                                          const std::vector<std::int64_t> &ids) {
+  return impl_->reads.messages_by_ids(uuid, chat_id, ids);
 }
 nlohmann::json TdRuntime::message(const std::string &uuid, std::int64_t chat_id, std::int64_t message_id) {
   return impl_->reads.message(uuid, chat_id, message_id);

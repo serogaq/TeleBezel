@@ -3,16 +3,7 @@ var assert = require('assert');
 var childProcess = require('child_process');
 var path = require('path');
 var protocol = require('../../src/pkjs/lib/protocol.generated');
-var settings = require('../../src/pkjs/lib/settings');
-var text = require('../../src/pkjs/lib/text');
-var codec = require('../../src/pkjs/lib/codec').create(protocol);
-var apiFactory = require('../../src/pkjs/lib/api');
-var transportFactory = require('../../src/pkjs/lib/transport');
-var leasesFactory = require('../../src/pkjs/lib/leases');
-var readerFactory = require('../../src/pkjs/lib/reader');
-var runtimeFactory = require('../../src/pkjs/lib/runtime');
-var XMLHttpRequest = require('../helpers/xhr');
-var decode = require('../helpers/decode');
+var e2e = require('./harness');
 var mockApi = require('./mock_api');
 
 var root = path.resolve(__dirname, '../..');
@@ -30,39 +21,18 @@ function watchDecode(payloads) {
 }
 
 function harness(address, memory) {
-  var storage = {getItem: function(key) { return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : null; },
-    setItem: function(key, value) { memory[key] = String(value); }, removeItem: function(key) { delete memory[key]; }};
-  settings.save(storage, {address: address, ssl: false, token: mockApi.TOKEN});
-  var events = {};
-  var messages = [];
-  var logs = [];
-  var pebble = {
-    addEventListener: function(name, callback) { events[name] = callback; },
-    sendAppMessage: function(message, success) { messages.push(message); setImmediate(success); },
-    openURL: function() {}
+  var h = e2e.create(address, mockApi.TOKEN, {memory: memory});
+  h.autoAck();
+  h.pushed = function() {
+    var found = [];
+    h.batches().forEach(function(message) {
+      watchDecode([message.PAYLOAD]).forEach(function(record) {
+        if (record.type === 'send_state' || record.type === 'pending_send') { found.push(record); }
+      });
+    });
+    return found;
   };
-  var transport = transportFactory.create(pebble);
-  var log = function(line) { logs.push(line); };
-  var reader = readerFactory.create({api: apiFactory.create(XMLHttpRequest, settings, protocol, Date.now, log), settings: settings, storage: storage,
-    protocol: protocol, codec: codec, text: text, transport: transport, leases: leasesFactory.create(storage), log: log});
-  runtimeFactory.create({Pebble: pebble, Clay: function() {}, storage: storage, protocol: protocol, settings: settings, transport: transport,
-    reader: reader, configPage: {build: function() { return []; }}, localization: {resolve: function() { return {}; }}, locales: {en: {}},
-    getLocale: function() { return 'en'; }}).register();
-  events.ready();
-  var sequence = 0;
-  function request(payload, timeout) {
-    var current = ++sequence;
-    payload.REQUEST_SEQ = current;
-    events.appmessage({payload: payload});
-    return waitFor(function() {
-      var response = decode.collect(protocol, messages, current);
-      return response && response.chunks.length === response.chunks[0].CHUNK_TOTAL ? response : null;
-    }, timeout || 30000, 'request ' + current);
-  }
-  function pushed() {
-    return messages.filter(function(message) { return message.RESPONSE_KIND === protocol.response.push; });
-  }
-  return {request: request, pushed: pushed, logs: logs, messages: messages};
+  return h;
 }
 
 function waitFor(check, timeout, label) {
@@ -115,7 +85,7 @@ function run() {
     var address = '127.0.0.1:' + port;
     var h = harness(address, memory);
     var templateRevision = 0;
-    return h.request({REQUEST_KIND: R.bootstrap}).then(function(boot) {
+    return h.hello().then(function() { return h.request({REQUEST_KIND: R.bootstrap}); }).then(function(boot) {
       assert.strictEqual(boot.code, protocol.result.ok);
       return h.request({REQUEST_KIND: R.chats, ACCOUNT_ID: mockApi.FIRST, LIST: 0, PAGE_OP: 0, PAGE_LIMIT: 10, TEXT_LIMIT: 64});
     }).then(function(chats) {
@@ -183,30 +153,33 @@ function run() {
         var operation = mock.sends()[mock.sends().length - 1];
         mock.settle(operation.id, 'sent');
         return waitFor(function() { return h.pushed().length ? h.pushed() : null; }, 8000, 'the late result');
-      }).then(function(pushes) {
-        var watch = watchDecode(pushes.map(function(message) { return message.PAYLOAD; }));
+      }).then(function(watch) {
         assert.strictEqual(watch.length, 1);
         assert.deepStrictEqual([watch[0].type, watch[0].draftId, watch[0].state], ['send_state', id, protocol.send_state.sent]);
-        assert.strictEqual(pushes[0].REQUEST_SEQ, 0);
         mock.nextSend('pending');
         return draft(h, {PAYLOAD: Array.prototype.slice.call(Buffer.from('Переживёт перезапуск', 'utf8'))});
       });
     }).then(function(id) {
       return send(h, id).then(function(pending) {
         assert.strictEqual(state(pending).state, protocol.send_state.pending);
+        h.sync.reset();
         var restarted = harness(address, memory);
-        return restarted.request({REQUEST_KIND: R.bootstrap}).then(function(boot) {
-          var watch = consistent(boot).filter(function(record) { return record.type === 'pending_send' && record.draftId === id; });
+        return restarted.hello().then(function() {
+          return waitFor(function() {
+            var found = restarted.pushed().filter(function(record) { return record.type === 'pending_send' && record.draftId === id; });
+            return found.length ? found : null;
+          }, 5000, 'the restored send');
+        }).then(function(watch) {
           assert.strictEqual(watch.length, 1, 'a pending send was not offered after a restart');
           assert.strictEqual(watch[0].state, protocol.send_state.pending);
           mock.settle(mock.sends()[mock.sends().length - 1].id, 'failed', {code: 'message.send_forbidden', retry_after: null});
           return waitFor(function() {
-            var sends = restarted.pushed();
+            var sends = restarted.pushed().filter(function(record) { return record.type === 'send_state'; });
             return sends.length ? sends : null;
           }, 8000, 'the result after restart');
-        }).then(function(pushes) {
-          var watch = watchDecode(pushes.map(function(message) { return message.PAYLOAD; }));
+        }).then(function(watch) {
           assert.deepStrictEqual([watch[0].state, watch[0].code], [protocol.send_state.failed, protocol.result.send_forbidden]);
+          restarted.sync.reset();
           var logged = h.logs.concat(restarted.logs).join('\n');
           ['Перезвоню', 'Ответ голосом', 'Переживёт', mockApi.TOKEN].forEach(function(secret) {
             assert.ok(logged.indexOf(secret) === -1, 'the log contains ' + secret);

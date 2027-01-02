@@ -26,6 +26,16 @@ void UpdateJournal::append_event(AccountStore &store, Account &account, nlohmann
   store.condition_.notify_all();
 }
 
+void UpdateJournal::coalesce(AccountStore &store, Account &account, nlohmann::json event) {
+  if (account.events.size() > 1) {
+    auto previous = account.events.back();
+    previous.erase("sequence");
+    if (previous == event)
+      account.events.pop_back();
+  }
+  append_event(store, account, std::move(event));
+}
+
 void UpdateJournal::append(AccountStore &store, Account &account, const std::string &type, std::int64_t chat_id,
                            std::int64_t message_id, const std::string &field) {
   append(account, type, chat_id, message_id, field);

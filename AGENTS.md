@@ -19,5 +19,5 @@
 - API access uses one token model: `device` (read and send) and `maintenance` (manage) tokens with separate permission sets and optional account claims; web sessions are short-lived maintenance tokens in a cookie with a token-bound CSRF header.
 - Message sends are idempotent per `Idempotency-Key`; an `unknown` send is never re-sent automatically.
 - Untrusted images are decoded only in `backend-media`: no volumes, no network egress, no database or Telegram access, only its own bearer token. `backend-tdlib` only chooses and downloads Telegram files; watch-specific logic and the rendition cache belong to `backend-api`.
-- Media follows the same authorization as the message: every request is checked against the current Telegram session before a cache is used, file ids and paths never leave the adapter, and secret, self-destructing or paid media is never downloaded or opened.
+- Media follows the same authorization as the message: every request is checked against the current Telegram session before a cache is used, file ids and paths never leave the adapter, and secret, self-destructing or unpurchased paid media is never downloaded or opened.
 - The watch never asks for an image larger than `free heap − 18 KiB` and holds at most one; image chunks yield to every other AppMessage.

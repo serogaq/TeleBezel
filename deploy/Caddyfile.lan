@@ -1,12 +1,27 @@
 {
 	default_sni {$TELEBEZEL_LAN_ADDRESS}
 	skip_install_trust
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 35s
+			write 40s
+			idle 2m
+		}
+	}
 }
 
 {$TELEBEZEL_LAN_ADDRESS} {
 	tls internal
 	encode zstd gzip
-	reverse_proxy backend-api:8080
+	reverse_proxy backend-api:8080 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 35s
+			read_timeout 35s
+			write_timeout 35s
+		}
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		-Server

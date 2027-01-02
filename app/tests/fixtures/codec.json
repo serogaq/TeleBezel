@@ -59,12 +59,16 @@
     "record": "status",
     "input": {
       "connection": 2,
-      "proxy": false
+      "proxy": false,
+      "flags": 1,
+      "code": 3
     },
-    "hex": "0702000200",
+    "hex": "07040002000103",
     "decoded": {
       "connection": 2,
-      "proxy": 0
+      "proxy": 0,
+      "flags": 1,
+      "code": 3
     }
   },
   {
@@ -383,6 +387,62 @@
         1,
         4
       ]
+    }
+  },
+  {
+    "name": "batch",
+    "record": "batch",
+    "input": {
+      "instance": 3000000001,
+      "account": "00112233-4455-4677-8899-aabbccddeeff",
+      "view": 3,
+      "list": 1,
+      "chat": "-1009007199254740993"
+    },
+    "hex": "0f4000015ed0b22430303131323233332d343435352d343637372d383839392d6161626263636464656566660301142d31303039303037313939323534373430393933",
+    "decoded": {
+      "instance": 3000000001,
+      "account": "00112233-4455-4677-8899-aabbccddeeff",
+      "view": 3,
+      "list": 1,
+      "chat": "-1009007199254740993"
+    }
+  },
+  {
+    "name": "chat_at",
+    "record": "chatAt",
+    "input": 17,
+    "hex": "1002001100",
+    "decoded": {
+      "index": 17
+    }
+  },
+  {
+    "name": "remove",
+    "record": "remove",
+    "input": "9007199254740993",
+    "hex": "1111001039303037313939323534373430393933",
+    "decoded": {
+      "id": "9007199254740993"
+    }
+  },
+  {
+    "name": "invalidate",
+    "record": "invalidate",
+    "input": {
+      "view": 5,
+      "reason": 1,
+      "chat": "42",
+      "message": "69",
+      "index": 2
+    },
+    "hex": "120900050102343202363902",
+    "decoded": {
+      "view": 5,
+      "reason": 1,
+      "chat": "42",
+      "message": "69",
+      "index": 2
     }
   }
 ]

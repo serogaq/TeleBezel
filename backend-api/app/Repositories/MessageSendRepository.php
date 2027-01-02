@@ -87,6 +87,16 @@ final class MessageSendRepository implements MessageSendRepositoryContract
         return $row === null ? null : $this->data($row);
     }
 
+    public function byKey(string $tokenId, string $accountId, string $keyHash): ?MessageSendData
+    {
+        if (! Str::isUuid($accountId)) {
+            return null;
+        }
+        $row = MessageSend::query()->where('token_id', $tokenId)->where('account_id', $accountId)->where('key_hash', $keyHash)->first();
+
+        return $row === null ? null : $this->data($row);
+    }
+
     /** @param list<string> $ids
      * @return array<string, MessageSendData> */
     public function many(string $accountId, array $ids): array

@@ -13,13 +13,7 @@ int32_t tb_error_from_outcome(TbRequestOutcome outcome) {
 int32_t tb_error_submit_failed(const TbRequestLayer *layer) { return tb_error_from_outcome(tb_requests_immediate_outcome(layer)); }
 
 int32_t tb_error_from_response(const TbResponse *response) {
-  switch (response->outcome) {
-    case TB_OUTCOME_UNREACHABLE: return TB_ERROR_PHONE_UNREACHABLE;
-    case TB_OUTCOME_TIMEOUT: return TB_ERROR_NO_RESPONSE;
-    case TB_OUTCOME_PROTOCOL: return TB_RESULT_PROTOCOL_ERROR;
-    case TB_OUTCOME_CANCELLED: return TB_ERROR_NONE;
-    default: return response->result;
-  }
+  return response->outcome == TB_OUTCOME_RESPONSE ? response->result : tb_error_from_outcome(response->outcome);
 }
 
 bool tb_error_is_connection_level(int32_t error) {

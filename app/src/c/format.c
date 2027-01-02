@@ -14,7 +14,7 @@ static const uint8_t s_result_strings[] = {
   TB_STRING(backend_not_ready), TB_STRING(protocol_error), TB_STRING(account_needs_login), TB_STRING(account_gone), TB_STRING(chat_not_found),
   TB_STRING(rate_limited), TB_STRING(busy), TB_STRING(busy), TB_STRING(too_many_views), TB_STRING(message_unavailable), TB_STRING(wrong_token_type),
   TB_STRING(send_forbidden), TB_STRING(reply_unavailable), TB_STRING(text_too_long_error), TB_STRING(draft_lost), TB_STRING(send_unknown),
-  TB_STRING(send_rate_limited)};
+  TB_STRING(send_rate_limited), TB_STRING(send_queue_full), TB_STRING(storage_unavailable)};
 
 static const uint8_t s_local_strings[] = {TB_STRING(phone_unreachable), TB_STRING(no_response), TB_STRING(out_of_memory)};
 

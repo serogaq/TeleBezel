@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace telebezel::runtime {
 struct InterestChatState {
@@ -80,6 +81,12 @@ struct SendOperation {
   std::chrono::steady_clock::time_point created{std::chrono::steady_clock::now()};
   std::chrono::steady_clock::time_point finished{};
 };
+struct MediaDemand {
+  std::int64_t chat_id{0};
+  std::int64_t message_id{0};
+  std::size_t index{0};
+  bool operator==(const MediaDemand &) const = default;
+};
 struct UnreadCounters {
   std::int32_t chats{0};
   std::int32_t messages{0};
@@ -134,6 +141,8 @@ struct AccountState {
   std::map<std::string, MemberStatus> member_statuses;
   std::set<std::int64_t> deleted_users;
   std::map<std::string, SendOperation> sends;
+  std::map<std::int32_t, std::vector<MediaDemand>> media_demands;
+  std::deque<std::int32_t> media_demand_order;
   std::map<MessageKey, std::string> send_messages;
   std::map<std::int32_t, std::string> sending_ids;
   ChatOrderLog main_orders;

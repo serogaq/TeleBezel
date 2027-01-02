@@ -146,7 +146,7 @@ TEST_F(MessageSendTest, AcknowledgedSendIsReportedOnceAndReplacesTheTemporaryMes
   ASSERT_EQ(changes[0].value("state", ""), "pending");
   ASSERT_EQ(changes[1].value("state", ""), "sent");
   ASSERT_EQ(changes[1].value("operation_id", ""), operation);
-  ASSERT_FALSE(changes[1].contains("temporary_message_id"));
+  ASSERT_EQ(changes[1].value("temporary_message_id", ""), "1000000");
   const auto deleted = events(*runtime, account, cursor, "message_deleted");
   ASSERT_EQ(deleted.size(), 1U);
   ASSERT_EQ(deleted[0].value("message_id", ""), "1000000");

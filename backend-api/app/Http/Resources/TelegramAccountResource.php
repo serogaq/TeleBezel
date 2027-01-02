@@ -27,6 +27,7 @@ final class TelegramAccountResource extends JsonResource
             'lifecycle' => $account->lifecycle->value,
             'desired_revision' => $account->desired_revision,
             'applied_revision' => $account->applied_revision,
+            'authorization_generation' => $account->authorization_generation,
             'proxy' => $account->proxy_id === null ? null : [
                 'id' => $account->proxy_id,
                 'server' => $account->proxy_server,

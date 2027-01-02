@@ -1,3 +1,4 @@
+#include "app.h"
 #include "accounts_window.h"
 #include "format.h"
 #include "generated/protocol.h"
@@ -81,6 +82,11 @@ static void window_load(Window *window) {
   }
 }
 
+static void window_appear(Window *window) {
+  (void)window;
+  tb_app_appeared();
+}
+
 static void window_unload(Window *window) {
   TbAccountsWindow *view = window_get_user_data(window);
   menu_layer_destroy(view->menu);
@@ -94,7 +100,7 @@ void tb_accounts_window_init(TbAccountsWindow *view, const TbSession *session, c
   view->selected = 0;
   view->window = window_create();
   window_set_user_data(view->window, view);
-  window_set_window_handlers(view->window, (WindowHandlers){.load = window_load, .unload = window_unload});
+  window_set_window_handlers(view->window, (WindowHandlers){.load = window_load, .appear = window_appear, .unload = window_unload});
 }
 
 void tb_accounts_window_deinit(TbAccountsWindow *view) {

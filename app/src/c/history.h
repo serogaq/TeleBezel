@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "codec.h"
 #include "request_layer.h"
 #include "text.h"
 #include "view_ports.h"
@@ -37,8 +38,7 @@ typedef struct {
   uint16_t text_limit;
   size_t text_budget;
   uint32_t timeout;
-  uint32_t refresh_interval;
-  uint32_t followup_delays[2];
+  uint32_t recheck_delays[2];
 } TbHistoryConfig;
 
 typedef struct {
@@ -63,20 +63,15 @@ typedef struct {
   bool loaded;
   bool truncated;
   bool connection_not_ready;
-  bool active;
+  bool follow;
   bool refreshing_silently;
   bool resynced;
   int32_t error;
   int32_t top_error;
   int32_t refresh_error;
   uint32_t retry_after;
-  uint8_t followups;
-  bool followup_chain;
   uint8_t rechecks;
-  uint32_t followup_due;
   uint32_t recheck_due;
-  uint32_t periodic_due;
-  uint32_t refreshed_at;
   uint32_t revision;
 } TbHistory;
 
@@ -87,7 +82,8 @@ bool tb_history_is(const TbHistory *history, const char *account, const char *ch
 void tb_history_load_older(TbHistory *history);
 void tb_history_refresh(TbHistory *history);
 void tb_history_retry(TbHistory *history);
-void tb_history_set_active(TbHistory *history, bool active);
 void tb_history_timer(TbHistory *history);
 void tb_history_close(TbHistory *history);
 int tb_history_find(const TbHistory *history, const char *id);
+bool tb_history_upsert(TbHistory *history, const TbMessageRecord *record);
+bool tb_history_remove(TbHistory *history, const char *id);

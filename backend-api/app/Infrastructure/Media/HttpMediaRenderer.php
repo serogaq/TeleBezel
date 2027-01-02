@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Http;
 
 final class HttpMediaRenderer implements MediaRenderer
 {
-    public function render(string $source, MediaSpec $spec, string $requestId): string
+    public function render(string $source, MediaSpec $spec, string $requestId, float $timeout = 5.0): string
     {
         $token = config('telebezel.media.token');
         if (! is_string($token) || $token === '') {
@@ -21,7 +21,7 @@ final class HttpMediaRenderer implements MediaRenderer
         try {
             $response = Http::baseUrl(config()->string('telebezel.media.base_url'))->withToken($token)->withHeaders([
                 'X-Request-ID' => $requestId,
-            ])->connectTimeout(1)->timeout(5)->withBody($source, 'image/jpeg')->post('/internal/v1/render?'.http_build_query($spec->query()));
+            ])->connectTimeout(min(1.0, $timeout))->timeout($timeout)->withBody($source, 'image/jpeg')->post('/internal/v1/render?'.http_build_query($spec->query()));
         } catch (ConnectionException) {
             throw new ApiException('service.media_unavailable', 503);
         }

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Near-realtime screens while the app is open: chat titles, previews, unread
+  counters, order and `can_send`, new, edited and deleted messages, and photos
+  follow Telegram without Refresh. The selected chat, the reading position and
+  the end of a chat being followed are kept; "New messages" marks newer
+  messages above an older position.
+- The reader shows "Message edited" with Reload in the menu and "Message
+  deleted"; the viewer shows "Photo changed" for a replaced attachment and loads
+  it on Select.
+- A warning icon in the status bar while the screen is not confirmed fresh.
+- PKJS sync coordinator: adaptive `/updates` polling (2/5/15/30 s), dirty sets,
+  shadows and diffs, batches applied whole on the watch with an applied-ACK, an
+  instance handshake that resumes after Bluetooth gaps and PKJS restarts, and a
+  broken link that heals itself.
+- Send receipts are kept until the watch acknowledged the result, a send whose
+  answer was lost is found by its key, and the last prepared draft survives a
+  PKJS restart for an hour; `send_queue_full` and `storage_unavailable`
+  explain refusals.
 - Photos on the watch: a Photo item in the reader, selected at the top of the
   message so Select opens the photo or album at once, a full-screen viewer centred on
   emery and gabbro, albums browsed with Up and Down or vertical swipes, spoilers
@@ -37,12 +54,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The watch no longer re-reads an open chat every 60 s or polls the connection
+  state itself; `view_close`, `events` and pushes are replaced by `interest`,
+  `applied` and batches. Older history pages are anchored on the oldest message
+  the watch holds.
+- Images: a cached image is shown only after the API confirmed its variant,
+  image chunks are cut when sent and yield to every other message.
+- Stage 6 static budget: 56 KiB release, 57.5 KiB diagnostic on both watches.
 - Icons are 2-bit masks in a resource drawn by one routine instead of fourteen
   drawing functions, which saves about 2.1 KB of the static image.
 - Long-lived state lives on the heap and localized strings are loaded from resources, keeping the static image under a 58 KiB budget checked in CI.
 
 ### Fixed
 
+- A refresh no longer clears the chat list on the first chunk or moves the
+  selection while it restores.
+- Following the end of a chat with 60 messages loaded drops the oldest instead
+  of hiding the new ones.
+- A photo rebinds when its message changes instead of keeping stale flags.
 - A reset of the phone side (new server or token) aborts the update poll in
   flight; a late answer from before the reset no longer reaches the new
   request's callbacks or overwrites its cursor.

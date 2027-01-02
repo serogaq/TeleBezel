@@ -7,7 +7,7 @@ function create(options) {
   var activeClay = null;
   var inboxSize = 0;
   var ready = false;
-  var pendingHello = 0;
+  var pendingHello = null;
   var transport = options.transport;
   var reader = options.reader;
   var setTimer = options.setTimeout || setTimeout;
@@ -15,6 +15,11 @@ function create(options) {
   var offered = null;
   function sendControl(kind, sequence) {
     transport.send({RESPONSE_KIND: kind, REQUEST_SEQ: sequence, RESULT_CODE: 0});
+  }
+  function answerHello(hello) {
+    transport.send({RESPONSE_KIND: options.protocol.response.ready, REQUEST_SEQ: hello.sequence, RESULT_CODE: 0,
+      INSTANCE: options.link.instance()});
+    options.sync.hello(hello.instance, hello.batch);
   }
   function scrubClayToken() {
     try {
@@ -39,11 +44,15 @@ function create(options) {
         inboxSize = payload.INBOX_SIZE;
         reader.setInboxSize(inboxSize);
       }
-      if (ready) { sendControl(options.protocol.response.ready, sequence); }
-      else { pendingHello = sequence; }
+      var hello = {sequence: sequence, instance: Number.isInteger(payload.INSTANCE) ? payload.INSTANCE >>> 0 : 0,
+        batch: Number.isInteger(payload.BATCH_SEQ) ? payload.BATCH_SEQ : 0};
+      if (ready) { answerHello(hello); }
+      else { pendingHello = hello; }
       return;
     }
     if (!ready) { return; }
+    if (kind === options.protocol.request.interest) { options.sync.interest(payload); return; }
+    if (kind === options.protocol.request.applied) { options.sync.applied(payload); return; }
     reader.handle(payload);
   }
   function showConfiguration() {
@@ -104,6 +113,7 @@ function create(options) {
   function webviewClosed(event) {
     if (!activeClay || !event || !event.response) { activeClay = null; offered = null; return; }
     var saved = options.settings.load(options.storage);
+    var before = options.namespace(saved);
     var submitted = null;
     try { submitted = activeClay.getSettings(event.response, false); } catch (_error) { submitted = null; }
     scrubClayToken();
@@ -112,11 +122,23 @@ function create(options) {
     var value = options.settings.fromClay(submitted, saved);
     options.settings.save(options.storage, value);
     var change = chosenDefault(submitted, value);
-    function applied() {
+    var moved = before !== options.namespace(value);
+    function refresh() {
+      options.sync.reset();
       reader.reset();
+      reader.compose.reset(value, true);
       sendControl(options.protocol.response.refresh, 0);
     }
-    if (!change) {
+    function applied() {
+      if (moved || !options.settings.validate(value).ok) { refresh(); return; }
+      var token = options.link.token();
+      options.api.preferences(value, function(result) {
+        if (!options.link.live(token)) { return; }
+        if (!result.ok) { refresh(); return; }
+        options.sync.preferences(reader.prefsRecord(value, result.data));
+      });
+    }
+    if (!change || moved) {
       applied();
       return;
     }
@@ -125,7 +147,8 @@ function create(options) {
   function register() {
     options.Pebble.addEventListener('ready', function() {
       ready = true;
-      if (pendingHello > 0) { sendControl(options.protocol.response.ready, pendingHello); pendingHello = 0; }
+      if (pendingHello) { answerHello(pendingHello); pendingHello = null; }
+      else { transport.send({RESPONSE_KIND: options.protocol.response.ready, REQUEST_SEQ: 0, RESULT_CODE: 0, INSTANCE: options.link.instance()}); }
     });
     options.Pebble.addEventListener('appmessage', onMessage);
     options.Pebble.addEventListener('showConfiguration', showConfiguration);

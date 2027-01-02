@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Sources are limited to 4 Mpx before decoding, only one source above 1 Mpx is
+  decoded at a time, and every stage checks for cancellation; progressive,
+  greyscale, 4:4:4 and CMYK JPEGs are covered by tests.
+
 ### Added
 
 - A private, stateless service that turns a Telegram JPEG into a TBI1 image for

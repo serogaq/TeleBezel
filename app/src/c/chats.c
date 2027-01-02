@@ -24,14 +24,6 @@ static void clear(TbChats *chats) {
   chats->count = 0;
 }
 
-static void schedule(TbChats *chats) {
-  chats->ports.cancel(chats->ports.context);
-  chats->refresh_due = 0;
-  if (!chats->active || !chats->loaded || chats->config.refresh_interval == 0) { return; }
-  chats->refresh_due = chats->ports.now(chats->ports.context) + chats->config.refresh_interval;
-  chats->ports.schedule(chats->ports.context, chats->config.refresh_interval);
-}
-
 static void completed(void *owner, uint32_t sequence, const TbResponse *response);
 
 static void request(TbChats *chats, TbChatsLoad load, uint8_t op) {
@@ -54,26 +46,13 @@ static void request(TbChats *chats, TbChatsLoad load, uint8_t op) {
   changed(chats);
 }
 
-static bool append(TbChats *chats, const TbChatRecord *record) {
-  if (chats->count >= chats->config.capacity) {
-    chats->tail = TB_TAIL_FULL;
-    return true;
-  }
-  TbChat *item = &chats->items[chats->count];
+static bool fill(TbChats *chats, TbChat *item, const TbChatRecord *record) {
   memset(item, 0, sizeof(*item));
   if (!tb_copy_id(item->id, sizeof(item->id), record->id, true)) { return false; }
-  for (uint16_t index = 0; index < chats->count; ++index) {
-    if (strcmp(chats->items[index].id, item->id) == 0) { return true; }
-  }
   item->title = tb_budget_copy(&chats->budget, record->title, TB_TITLE_LIMIT, false);
   item->sender = tb_budget_copy(&chats->budget, record->preview_sender, TB_SENDER_LIMIT, false);
   item->extra = tb_budget_copy(&chats->budget, record->preview_extra, TB_EXTRA_LIMIT, false);
   item->preview = tb_budget_copy(&chats->budget, record->preview_text, chats->config.text_limit, false);
-  if ((record->title.length && !item->title) || (record->preview_text.length && !item->preview)) {
-    free_item(chats, item);
-    chats->tail = TB_TAIL_FULL;
-    return true;
-  }
   item->type = record->type;
   item->flags = record->flags;
   item->preview_kind = record->preview_kind;
@@ -82,8 +61,48 @@ static bool append(TbChats *chats, const TbChatRecord *record) {
   item->preview_duration = record->preview_duration;
   item->unread = record->unread;
   item->last_date = record->last_date;
-  ++chats->count;
+  return !((record->title.length && !item->title) || (record->preview_text.length && !item->preview));
+}
+
+bool tb_chats_upsert(TbChats *chats, const TbChatRecord *record, int index) {
+  TbChat fresh;
+  if (!fill(chats, &fresh, record)) {
+    free_item(chats, &fresh);
+    return false;
+  }
+  int found = tb_chats_find(chats, fresh.id);
+  if (found < 0) {
+    if (chats->count >= chats->config.capacity) {
+      free_item(chats, &fresh);
+      return false;
+    }
+    found = chats->count++;
+  } else {
+    free_item(chats, &chats->items[found]);
+  }
+  const int target = index < 0 || index >= chats->count ? found : index;
+  if (target < found) { memmove(&chats->items[target + 1], &chats->items[target], (size_t)(found - target) * sizeof(TbChat)); }
+  if (target > found) { memmove(&chats->items[found], &chats->items[found + 1], (size_t)(target - found) * sizeof(TbChat)); }
+  chats->items[target] = fresh;
   return true;
+}
+
+bool tb_chats_remove(TbChats *chats, const char *id) {
+  const int found = tb_chats_find(chats, id);
+  if (found < 0) { return false; }
+  free_item(chats, &chats->items[found]);
+  --chats->count;
+  memmove(&chats->items[found], &chats->items[found + 1], (size_t)(chats->count - found) * sizeof(TbChat));
+  memset(&chats->items[chats->count], 0, sizeof(TbChat));
+  return true;
+}
+
+void tb_chats_summary(TbChats *chats, const TbSummaryRecord *summary) {
+  chats->connection = summary->connection;
+  chats->proxy = summary->proxy != 0;
+  chats->unread_chats = summary->unread_chats;
+  chats->unread_messages = summary->unread_messages;
+  ++chats->summary_revision;
 }
 
 static bool parse(TbChats *chats, const TbResponse *response) {
@@ -96,17 +115,14 @@ static bool parse(TbChats *chats, const TbResponse *response) {
     if (type == TB_RECORD_SUMMARY) {
       TbSummaryRecord summary;
       if (!tb_codec_summary(&body, &summary)) { return false; }
-      chats->connection = summary.connection;
-      chats->proxy = summary.proxy != 0;
-      chats->unread_chats = summary.unread_chats;
-      chats->unread_messages = summary.unread_messages;
-      ++chats->summary_revision;
+      tb_chats_summary(chats, &summary);
       continue;
     }
     TbChatRecord record;
-    if (type != TB_RECORD_CHAT || !tb_codec_chat(&body, &record)) { return false; }
-    if (chats->tail == TB_TAIL_FULL) { continue; }
-    if (!append(chats, &record)) { return false; }
+    char id[TB_TELEGRAM_ID_SIZE];
+    if (type != TB_RECORD_CHAT || !tb_codec_chat(&body, &record) || !tb_copy_id(id, sizeof(id), record.id, true)) { return false; }
+    if (chats->tail == TB_TAIL_FULL || tb_chats_find(chats, id) >= 0) { continue; }
+    if (chats->count >= chats->config.capacity || !tb_chats_upsert(chats, &record, -1)) { chats->tail = TB_TAIL_FULL; }
   }
   return true;
 }
@@ -130,7 +146,6 @@ static void fail(TbChats *chats, int32_t error, uint32_t retry_after) {
   chats->error = error;
   chats->retry_after = retry_after;
   if (load == TB_CHATS_MORE) { chats->tail = TB_TAIL_FAILED; }
-  schedule(chats);
   changed(chats);
 }
 
@@ -163,10 +178,7 @@ static void completed(void *owner, uint32_t sequence, const TbResponse *response
     fail(chats, TB_RESULT_PROTOCOL_ERROR, 0);
     return;
   }
-  if (!response->final) {
-    changed(chats);
-    return;
-  }
+  if (!response->final) { return; }
   chats->pending = 0;
   chats->load = TB_CHATS_IDLE;
   chats->error = TB_ERROR_NONE;
@@ -174,7 +186,6 @@ static void completed(void *owner, uint32_t sequence, const TbResponse *response
   if (chats->tail != TB_TAIL_FULL) { chats->tail = tail_from(response->flags); }
   chats->loaded = true;
   chats->loaded_at = chats->ports.now(chats->ports.context);
-  schedule(chats);
   changed(chats);
 }
 
@@ -199,7 +210,6 @@ void tb_chats_open(TbChats *chats, const char *account, uint8_t list) {
   strncpy(chats->account, account, sizeof(chats->account) - 1);
   chats->account[sizeof(chats->account) - 1] = '\0';
   chats->list = list == TB_LIST_ARCHIVE ? TB_LIST_ARCHIVE : TB_LIST_MAIN;
-  chats->active = true;
   request(chats, TB_CHATS_FIRST, TB_PAGE_OP_FIRST);
 }
 
@@ -227,39 +237,12 @@ void tb_chats_retry(TbChats *chats) {
   else { tb_chats_refresh(chats); }
 }
 
-void tb_chats_set_active(TbChats *chats, bool active) {
-  if (!chats->account[0]) { return; }
-  chats->active = active;
-  if (!active) {
-    chats->ports.cancel(chats->ports.context);
-    chats->refresh_due = 0;
-    return;
-  }
-  const uint32_t now = chats->ports.now(chats->ports.context);
-  if (chats->config.stale_after > 0 && chats->loaded && chats->load == TB_CHATS_IDLE && (uint32_t)(now - chats->loaded_at) >= chats->config.stale_after) {
-    tb_chats_refresh(chats);
-  } else {
-    schedule(chats);
-  }
-}
-
-void tb_chats_timer(TbChats *chats) {
-  chats->refresh_due = 0;
-  if (!chats->active) { return; }
-  if (chats->load != TB_CHATS_IDLE) {
-    schedule(chats);
-    return;
-  }
-  tb_chats_refresh(chats);
-}
-
 void tb_chats_close(TbChats *chats) {
   if (chats->pending) {
     const uint32_t pending = chats->pending;
     chats->pending = 0;
     tb_requests_cancel(chats->requests, pending);
   }
-  chats->ports.cancel(chats->ports.context);
   clear(chats);
   chats->account[0] = '\0';
   chats->load = TB_CHATS_IDLE;
@@ -267,14 +250,12 @@ void tb_chats_close(TbChats *chats) {
   chats->error = TB_ERROR_NONE;
   chats->retry_after = 0;
   chats->loaded = false;
-  chats->active = false;
   chats->resynced = false;
   chats->connection_not_ready = false;
   chats->connection = TB_CONNECTION_CONNECTING;
   chats->proxy = false;
   chats->unread_chats = 0;
   chats->unread_messages = 0;
-  chats->refresh_due = 0;
 }
 
 int tb_chats_find(const TbChats *chats, const char *id) {

@@ -17,6 +17,8 @@ final class TdlibGateway implements TdlibGatewayContract
 
     private const MAXIMUM_RETRY_AFTER = 86400;
 
+    private const UPDATES_TIMEOUT = 2.0;
+
     /** @param array<int, string> $accountIds
      * @return array<string, mixed>
      */
@@ -118,9 +120,9 @@ final class TdlibGateway implements TdlibGatewayContract
     /** @param array<string, mixed> $query
      * @return array<string, mixed>
      */
-    public function media(string $accountId, string $chatId, string $messageId, array $query, string $requestId): array
+    public function media(string $accountId, string $chatId, string $messageId, array $query, string $requestId, float $timeout = 10.0): array
     {
-        return $this->request('GET', "/internal/v1/accounts/{$accountId}/chats/{$chatId}/messages/{$messageId}/media", $query, $requestId);
+        return $this->request('GET', "/internal/v1/accounts/{$accountId}/chats/{$chatId}/messages/{$messageId}/media", $query, $requestId, $timeout);
     }
 
     /** @param array<string, mixed> $query
@@ -128,7 +130,7 @@ final class TdlibGateway implements TdlibGatewayContract
      */
     public function updates(string $accountId, array $query, string $requestId): array
     {
-        return $this->request('GET', "/internal/v1/accounts/{$accountId}/updates", $query, $requestId);
+        return $this->request('GET', "/internal/v1/accounts/{$accountId}/updates", $query, $requestId, self::UPDATES_TIMEOUT);
     }
 
     /** @param array<string, mixed> $lease
@@ -196,10 +198,10 @@ final class TdlibGateway implements TdlibGatewayContract
     /** @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
-    private function request(string $method, string $path, array $payload, string $requestId): array
+    private function request(string $method, string $path, array $payload, string $requestId, float $timeout = 10.0): array
     {
         try {
-            $response = $this->client($requestId)->send($method, $path, $method === 'GET' ? [
+            $response = $this->client($requestId)->connectTimeout(min(1.0, $timeout))->timeout($timeout)->send($method, $path, $method === 'GET' ? [
                 'query' => $payload,
             ] : [
                 'json' => $payload,

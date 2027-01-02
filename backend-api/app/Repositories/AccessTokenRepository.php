@@ -27,6 +27,13 @@ final class AccessTokenRepository implements AccessTokenRepositoryContract
         return new AccessTokenData($token->id, $token->instance_id, $token->type, TokenClaims::parse($token->type, $token->claims), $token->expires_at, $token->idle_timeout_seconds, $token->last_active_at, $token->last_used_at);
     }
 
+    public function active(string $id): bool
+    {
+        return Str::isUuid($id) && AccessToken::query()->whereKey($id)->whereNull('revoked_at')->where(function ($query): void {
+            $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
+        })->exists();
+    }
+
     public function touch(AccessTokenData $token): void
     {
         if ($token->lastUsedAt !== null && $token->lastUsedAt->isAfter(now()->subMinute())) {

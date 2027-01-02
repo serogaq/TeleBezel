@@ -21,6 +21,8 @@ final readonly class TelegramReadService
         'message' => ['message_changed', 'message_deleted'],
         'send' => ['send_changed'],
         'connection' => ['connection_changed'],
+        'unread' => ['unread_changed'],
+        'media' => ['media_changed'],
     ];
 
     public function __construct(private TelegramAccountService $accounts, private TelegramAccountRepository $repository, private TdlibGateway $tdlib, private MessageSendService $sends) {}
@@ -54,6 +56,10 @@ final readonly class TelegramReadService
         if ($input->has('retry_cursor')) {
             $query['cursor'] = $input->string('retry_cursor');
             unset($query['retry_cursor']);
+        }
+        if ($input->has('ids')) {
+            $query['ids'] = implode(',', array_values(array_unique(explode(',', $input->string('ids')))));
+            unset($query['limit']);
         }
 
         return $this->tdlib->messages($uuid, $id->value, $query + $this->principal($principal) + [

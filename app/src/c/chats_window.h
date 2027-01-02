@@ -30,6 +30,7 @@ typedef struct {
   char selected_id[TB_TELEGRAM_ID_SIZE];
   uint16_t selected_row;
   bool placed;
+  bool restoring;
 } TbChatsWindow;
 
 void tb_chats_window_init(TbChatsWindow *view, TbChats *chats, TbConnection *connection, TbNotify *notify, TbNotifyActivate activate,

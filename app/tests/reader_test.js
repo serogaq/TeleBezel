@@ -7,52 +7,17 @@ var codecFactory = require('../src/pkjs/lib/codec');
 var leasesFactory = require('../src/pkjs/lib/leases');
 var transportFactory = require('../src/pkjs/lib/transport');
 var readerFactory = require('../src/pkjs/lib/reader');
-var collect = require('./helpers/decode').collect;
+var syncFactory = require('../src/pkjs/lib/sync');
+var stackFactory = require('./helpers/stack');
 
 var ACCOUNT = '00112233-4455-4677-8899-aabbccddeeff';
 var OTHER = '10112233-4455-4677-8899-aabbccddeeff';
 var CHAT = '-1009007199254740993';
 
 function harness(configured) {
-  var memory = {};
-  var storage = {getItem: function(key) { return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : null; }, setItem: function(key, value) { memory[key] = String(value); }, removeItem: function(key) { delete memory[key]; }};
-  if (configured !== false) { settings.save(storage, {address: 'tg.example:443', ssl: true, token: 'tb_' + new Array(44).join('a')}); }
-  var messages = [];
-  var pebble = {sendAppMessage: function(message, success) { messages.push(message); success(); }};
-  var calls = [];
-  var clock = {now: 1000, timers: []};
-  function api(name) {
-    return function() {
-      var args = Array.prototype.slice.call(arguments);
-      var call = {name: name, args: args, callback: args[args.length - 1], aborted: false};
-      calls.push(call);
-      return {abort: function() { call.aborted = true; }};
-    };
-  }
-  var fakeApi = {preferences: api('preferences'), accounts: api('accounts'), chats: api('chats'), history: api('history'), updates: api('updates'),
-    message: api('message'), releaseInterest: api('releaseInterest'), updatePreferences: api('updatePreferences')};
-  var leases = leasesFactory.create(storage, function() { return 0.5; });
-  var reader = readerFactory.create({api: fakeApi, settings: settings, storage: storage, protocol: protocol,
-    codec: codecFactory.create(protocol), text: text, transport: transportFactory.create(pebble), leases: leases,
-    now: function() { return clock.now; },
-    setTimeout: function(callback, delay) { var timer = {callback: callback, at: clock.now + delay}; clock.timers.push(timer); return timer; },
-    clearTimeout: function(timer) { clock.timers = clock.timers.filter(function(item) { return item !== timer; }); }});
-  reader.setInboxSize(512);
-  return {
-    reader: reader, calls: calls, messages: messages, clock: clock, storage: storage, leases: leases,
-    request: function(payload) { reader.handle(payload); },
-    reply: function(name, result, index) {
-      var matching = calls.filter(function(call) { return call.name === name; });
-      matching[index === undefined ? matching.length - 1 : index].callback(result);
-    },
-    advance: function(ms) {
-      clock.now += ms;
-      var due = clock.timers.filter(function(timer) { return timer.at <= clock.now; });
-      clock.timers = clock.timers.filter(function(timer) { return timer.at > clock.now; });
-      due.forEach(function(timer) { timer.callback(); });
-    },
-    response: function(sequence) { return collect(protocol, messages, sequence); }
-  };
+  var stack = stackFactory.create({configured: configured});
+  stack.request = function(payload) { stack.reader.handle(payload); };
+  return stack;
 }
 function only(response, type) { return response.records.filter(function(record) { return record.type === type; }); }
 function ok(data) { return {ok: true, status: 200, data: data}; }
@@ -189,8 +154,10 @@ assert.strictEqual(first.records[2].text, 'Подпись');
 assert.strictEqual(first.records[0].sender, 'User 7');
 assert.strictEqual(first.flags & protocol.flag.refresh_pending, protocol.flag.refresh_pending);
 
-reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 31, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.next, PAGE_LIMIT: 3, TEXT_LIMIT: 64});
-assert.strictEqual(reading.calls[1].args[3].cursor, 'h28');
+reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 31, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.next, PAGE_LIMIT: 3, TEXT_LIMIT: 64,
+  MESSAGE_ID: '28'});
+assert.strictEqual(reading.calls[1].args[3].before_message_id, '28', 'older pages are anchored on the oldest message the watch holds');
+assert.strictEqual(reading.calls[1].args[3].cursor, undefined);
 reading.reply('history', ok(page([], {partial: true, has_more: null, next_cursor: null, retry_cursor: 'h28', fallback_reason: 'read.deadline'})));
 var partial = reading.response(31);
 assert.strictEqual(partial.records.length, 0);
@@ -198,21 +165,23 @@ assert.strictEqual(partial.flags & protocol.flag.partial, protocol.flag.partial)
 assert.strictEqual(partial.flags & protocol.flag.has_more_unknown, protocol.flag.has_more_unknown);
 reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 32, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.refresh, PAGE_LIMIT: 3});
 reading.reply('history', ok(page([message('31')], {next_cursor: 'h31'})));
-reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 33, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.retry, PAGE_LIMIT: 3});
-assert.strictEqual(reading.calls[3].args[3].retry_cursor, 'h28', 'a newest-page refresh must not replace the older retry cursor');
+reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 33, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.retry, PAGE_LIMIT: 3, MESSAGE_ID: '28'});
+assert.strictEqual(reading.calls[3].args[3].before_message_id, '28', 'a retry repeats the range below the oldest message');
 reading.reply('history', ok(page([], {has_more: false, next_cursor: null, local_exhausted: true, refresh: 'queued'})));
 var exhausted = reading.response(33);
 assert.strictEqual(exhausted.flags & protocol.flag.has_more, 0);
 assert.strictEqual(exhausted.flags & protocol.flag.local_exhausted, protocol.flag.local_exhausted);
-reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 34, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.recheck, PAGE_LIMIT: 3});
-assert.strictEqual(reading.calls[4].args[3].cursor, 'h28', 'a recheck repeats the last older range');
+reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 34, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.recheck, PAGE_LIMIT: 3, MESSAGE_ID: '28'});
+assert.strictEqual(reading.calls[4].args[3].before_message_id, '28', 'a recheck repeats the last older range');
 reading.reply('history', ok(page([message('27')], {next_cursor: 'h27'})));
-reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 35, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.next});
-assert.strictEqual(reading.calls[5].args[3].cursor, 'h27');
+reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 35, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.next, MESSAGE_ID: '27'});
 reading.reply('history', failure(409, 'sync.resync_required'));
 assert.strictEqual(reading.response(35).code, protocol.result.cursor_lost);
 reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 36, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.next});
-assert.strictEqual(reading.response(36).code, protocol.result.cursor_lost);
+assert.strictEqual(reading.response(36).code, protocol.result.cursor_lost, 'an older page without an anchor is refused');
+var restarted = harness();
+restarted.request({REQUEST_KIND: R.history, REQUEST_SEQ: 37, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, PAGE_OP: OP.next, MESSAGE_ID: '27', PAGE_LIMIT: 3});
+assert.strictEqual(restarted.calls[0].args[3].before_message_id, '27', 'older history survives a PKJS restart');
 
 reading.request({REQUEST_KIND: R.message, REQUEST_SEQ: 40, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, MESSAGE_ID: '30', TEXT_LIMIT: 4096});
 var full = reading.response(40);
@@ -231,14 +200,7 @@ assert.strictEqual(short.flags & protocol.flag.truncated, protocol.flag.truncate
 
 var viewId = reading.calls[0].args[3].view_id;
 reading.request({REQUEST_KIND: R.history, REQUEST_SEQ: 50, ACCOUNT_ID: ACCOUNT, ENTITY_ID: '42', PAGE_OP: OP.first});
-var released = reading.calls.filter(function(call) { return call.name === 'releaseInterest'; });
-assert.deepStrictEqual(released[0].args.slice(1, 4), [ACCOUNT, CHAT, viewId], 'opening another chat releases the previous lease');
 assert.strictEqual(reading.calls.filter(function(call) { return call.name === 'history'; }).pop().args[3].view_id, viewId, 'the view id is stable');
-reading.request({REQUEST_KIND: R.view_close, REQUEST_SEQ: 51, ACCOUNT_ID: ACCOUNT, ENTITY_ID: '42'});
-assert.strictEqual(reading.response(51).code, protocol.result.ok);
-assert.ok(reading.calls.filter(function(call) { return call.name === 'history'; }).pop().aborted, 'closing a view aborts its read');
-released = reading.calls.filter(function(call) { return call.name === 'releaseInterest'; });
-assert.strictEqual(released[1].args[2], '42');
 assert.strictEqual(reading.leases.viewId(), viewId);
 assert.strictEqual(reading.storage.getItem(leasesFactory.STORAGE_KEY), viewId);
 
@@ -280,7 +242,7 @@ variants.reply('chats', ok(page([chat('42')])));
 assert.strictEqual(variants.response(90).code, protocol.result.ok);
 var logged = [];
 var rejecting = readerFactory.create({api: {}, settings: settings, storage: variants.storage, protocol: protocol, codec: codecFactory.create(protocol), text: text,
-  transport: transportFactory.create({sendAppMessage: function(_message, success) { success(); }}), leases: variants.leases,
+  transport: transportFactory.create({sendAppMessage: function(_message, success) { success(); }}), leases: variants.leases, link: syncFactory.createLink(),
   log: function(line) { logged.push(line); }});
 rejecting.handle({REQUEST_KIND: protocol.request.chats, REQUEST_SEQ: 91, ACCOUNT_ID: 'broken', PAGE_OP: 0});
 assert.ok(/rejected ACCOUNT_ID=string:6 chars/.test(logged[0]), 'the rejected field was not reported: ' + logged[0]);
@@ -294,29 +256,4 @@ hidden.reply('accounts', ok([]));
 var hiddenPrefs = hidden.response(100).records[0];
 assert.deepStrictEqual([hiddenPrefs.chatList, hiddenPrefs.showArchive, hiddenPrefs.unreadMode], [protocol.list.main, 0, protocol.unread_mode.messages]);
 
-var polling = harness();
-polling.request({REQUEST_KIND: R.events, REQUEST_SEQ: 110, ACCOUNT_ID: ACCOUNT});
-assert.deepStrictEqual(polling.calls[0].args.slice(1, 3), [ACCOUNT, {cursor: null, types: 'send,connection'}], 'the first poll carries no cursor');
-polling.reply('updates', ok({events: [{type: 'connection_changed', connection: 'updating', sequence: 1}], cursor: 'e1', has_more: false, connection: 'updating',
-  status: {connection: 'updating', proxy: true}}));
-assert.deepStrictEqual(polling.response(110).records, [{type: 'status', connection: protocol.connection.updating, proxy: 1}]);
-polling.request({REQUEST_KIND: R.events, REQUEST_SEQ: 111, ACCOUNT_ID: ACCOUNT});
-assert.strictEqual(polling.calls[1].args[2].cursor, 'e1', 'the cursor from the last poll is reused');
-polling.reply('updates', failure(409, 'sync.resync_required'));
-assert.strictEqual(polling.calls[2].args[2].cursor, null, 'a lost cursor restarts the journal');
-polling.reply('updates', ok({events: [], cursor: 'e2', has_more: false, status: {connection: 'waiting_for_network', proxy: false}}));
-assert.deepStrictEqual(polling.response(111).records, [{type: 'status', connection: protocol.connection.connecting, proxy: 0}]);
-polling.request({REQUEST_KIND: R.events, REQUEST_SEQ: 112, ACCOUNT_ID: ACCOUNT});
-assert.strictEqual(polling.calls[3].args[2].cursor, 'e2');
-polling.reply('updates', ok({events: [], cursor: 'e3', has_more: false, status: {connection: 'ready', proxy: true}}));
-polling.request({REQUEST_KIND: R.chats, REQUEST_SEQ: 113, ACCOUNT_ID: ACCOUNT, LIST: 0, PAGE_OP: OP.first});
-polling.reply('chats', ok(page([chat('1')], {connection: 'ready'})));
-assert.deepStrictEqual(polling.response(113).records[0], {type: 'summary', connection: protocol.connection.ready, proxy: 1, unreadChats: 0, unreadMessages: 0});
-polling.request({REQUEST_KIND: R.events, REQUEST_SEQ: 114, ACCOUNT_ID: ACCOUNT});
-polling.reply('updates', failure(409, 'authorization.invalid_state'));
-assert.strictEqual(polling.response(114).code, protocol.result.account_needs_login);
-polling.request({REQUEST_KIND: R.events, REQUEST_SEQ: 115, ACCOUNT_ID: 'broken'});
-assert.strictEqual(polling.response(115).code, protocol.result.protocol_error);
-polling.reader.reset();
-polling.request({REQUEST_KIND: R.events, REQUEST_SEQ: 116, ACCOUNT_ID: ACCOUNT});
-assert.strictEqual(polling.calls[polling.calls.length - 1].args[2].cursor, null, 'a reset forgets event cursors');
+process.stdout.write('PKJS reader tests passed\n');

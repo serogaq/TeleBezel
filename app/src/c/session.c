@@ -25,6 +25,8 @@ static void submit(TbSession *session, uint8_t kind, uint32_t timeout, uint8_t a
   TbRequestArgs args;
   memset(&args, 0, sizeof(args));
   args.kind = kind;
+  args.instance = session->instance;
+  args.batch = session->batch;
   session->pending = tb_requests_submit(session->requests, &args, timeout, attempts, resend, completed, session);
   if (!session->pending && session->phase != TB_SESSION_IDLE) { settle(session, tb_error_submit_failed(session->requests)); }
 }
@@ -36,6 +38,55 @@ static void bootstrap(TbSession *session) {
   session->error = TB_ERROR_NONE;
   changed(session);
   submit(session, TB_REQUEST_BOOTSTRAP, TB_BOOTSTRAP_TIMEOUT, TB_BOOTSTRAP_ATTEMPTS, false);
+}
+
+static bool apply_prefs(TbSession *session, TbCursor *body) {
+  TbPrefsRecord prefs;
+  if (!tb_codec_prefs(body, &prefs)) { return false; }
+  if (!tb_copy_uuid(session->default_account, sizeof(session->default_account), prefs.default_account)) { session->default_account[0] = '\0'; }
+  session->show_archive = prefs.show_archive != 0;
+  session->chat_list = session->show_archive && prefs.chat_list == TB_LIST_ARCHIVE ? TB_LIST_ARCHIVE : TB_LIST_MAIN;
+  session->unread_mode = prefs.unread_mode == TB_UNREAD_MODE_MESSAGES ? TB_UNREAD_MODE_MESSAGES : TB_UNREAD_MODE_CHATS;
+  session->photo_mode = prefs.photo_mode == TB_PHOTO_MODE_MANUAL ? TB_PHOTO_MODE_MANUAL : TB_PHOTO_MODE_AUTO;
+  tb_copy_span(session->host, sizeof(session->host), prefs.host);
+  return true;
+}
+
+static bool apply_account(TbSession *session, TbCursor *body) {
+  TbAccountRecord record;
+  char id[TB_ACCOUNT_ID_SIZE];
+  if (!tb_codec_account(body, &record) || !tb_copy_uuid(id, sizeof(id), record.id)) { return false; }
+  int index = tb_session_find(session, id);
+  if (index < 0) {
+    if (session->count >= TB_MAX_ACCOUNTS) { return true; }
+    index = session->count++;
+  }
+  TbAccount *account = &session->accounts[index];
+  memcpy(account->id, id, sizeof(id));
+  tb_copy_span(account->name, sizeof(account->name), record.name);
+  account->state = record.state;
+  account->flags = record.flags;
+  return true;
+}
+
+bool tb_session_prefs(TbSession *session, const uint8_t *data, uint16_t length) {
+  TbCursor body;
+  tb_cursor_init(&body, data, length);
+  return apply_prefs(session, &body);
+}
+
+bool tb_session_account(TbSession *session, const uint8_t *data, uint16_t length) {
+  TbCursor body;
+  tb_cursor_init(&body, data, length);
+  return apply_account(session, &body);
+}
+
+bool tb_session_remove(TbSession *session, const char *id) {
+  const int index = tb_session_find(session, id);
+  if (index < 0) { return false; }
+  --session->count;
+  memmove(&session->accounts[index], &session->accounts[index + 1], (size_t)(session->count - index) * sizeof(TbAccount));
+  return true;
 }
 
 static bool parse(TbSession *session, const TbResponse *response) {
@@ -55,26 +106,9 @@ static bool parse(TbSession *session, const TbResponse *response) {
     TbCursor body;
     if (!tb_codec_next(&cursor, &type, &body)) { return false; }
     if (type == TB_RECORD_PREFS) {
-      TbPrefsRecord prefs;
-      if (!tb_codec_prefs(&body, &prefs)) { return false; }
-      if (!tb_copy_uuid(session->default_account, sizeof(session->default_account), prefs.default_account)) {
-        session->default_account[0] = '\0';
-      }
-      session->show_archive = prefs.show_archive != 0;
-      session->chat_list = session->show_archive && prefs.chat_list == TB_LIST_ARCHIVE ? TB_LIST_ARCHIVE : TB_LIST_MAIN;
-      session->unread_mode = prefs.unread_mode == TB_UNREAD_MODE_MESSAGES ? TB_UNREAD_MODE_MESSAGES : TB_UNREAD_MODE_CHATS;
-      session->photo_mode = prefs.photo_mode == TB_PHOTO_MODE_MANUAL ? TB_PHOTO_MODE_MANUAL : TB_PHOTO_MODE_AUTO;
-      tb_copy_span(session->host, sizeof(session->host), prefs.host);
+      if (!apply_prefs(session, &body)) { return false; }
     } else if (type == TB_RECORD_ACCOUNT) {
-      TbAccountRecord record;
-      if (!tb_codec_account(&body, &record)) { return false; }
-      if (session->count >= TB_MAX_ACCOUNTS) { continue; }
-      TbAccount *account = &session->accounts[session->count];
-      if (!tb_copy_uuid(account->id, sizeof(account->id), record.id)) { return false; }
-      tb_copy_span(account->name, sizeof(account->name), record.name);
-      account->state = record.state;
-      account->flags = record.flags;
-      ++session->count;
+      if (!apply_account(session, &body)) { return false; }
     } else if (type == TB_RECORD_PENDING_SEND) {
       if (session->ports.extra) { session->ports.extra(session->ports.context, type, body.data, body.length); }
     } else {
@@ -87,6 +121,10 @@ static bool parse(TbSession *session, const TbResponse *response) {
 static void completed(void *owner, uint32_t sequence, const TbResponse *response) {
   TbSession *session = owner;
   if (sequence != session->pending || response->outcome == TB_OUTCOME_CANCELLED) { return; }
+  if (session->phase == TB_SESSION_IDLE) {
+    session->pending = 0;
+    return;
+  }
   if (session->phase == TB_SESSION_HELLO) {
     session->pending = 0;
     if (response->outcome == TB_OUTCOME_RESPONSE) { bootstrap(session); }
@@ -143,12 +181,29 @@ void tb_session_retry(TbSession *session) {
   tb_session_start(session, true);
 }
 
-void tb_session_ready(TbSession *session, uint32_t sequence) {
+void tb_session_ready(TbSession *session, uint32_t sequence, uint32_t instance) {
+  const bool renewed = instance != session->instance;
+  session->instance = instance;
+  if (renewed) {
+    session->batch = 0;
+    session->outcome = 0;
+  }
   if (session->phase == TB_SESSION_HELLO && sequence == session->pending) {
     tb_requests_response(session->requests, sequence, TB_RESULT_OK);
   } else if (session->phase == TB_SESSION_IDLE && !session->loaded) {
     bootstrap(session);
+  } else {
+    if (sequence == session->pending) { tb_requests_response(session->requests, sequence, TB_RESULT_OK); }
+    if (renewed && session->loaded) {
+      session->renewed = true;
+      changed(session);
+    }
   }
+}
+
+void tb_session_reconnect(TbSession *session) {
+  if (session->phase != TB_SESSION_IDLE || !session->loaded || session->pending) { return; }
+  submit(session, TB_REQUEST_HELLO, TB_HELLO_TIMEOUT, TB_HELLO_ATTEMPTS, true);
 }
 
 void tb_session_refresh(TbSession *session) {

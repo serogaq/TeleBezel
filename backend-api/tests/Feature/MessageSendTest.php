@@ -326,3 +326,29 @@ test('send records are purged after the idempotency window', function (): void {
     $this->artisan('telebezel:purge-expired')->assertSuccessful();
     expect(MessageSend::query()->count())->toBe(0);
 });
+
+test('a send is found by its key without being created or dispatched again', function (): void {
+    $this->gateway->queue('sendMessage', new ApiException('operation.outcome_unknown', 504));
+    $created = $this->withToken($this->device['token'])->withHeader('Idempotency-Key', 'watch-send-lookup')->postJson($this->url, [
+        'text' => 'Lost answer',
+    ])->assertStatus(202)->assertJsonPath('data.operation.state', 'unknown');
+    $lookup = '/v1/telegram/accounts/'.$this->account->id.'/sends?key=watch-send-lookup';
+    $this->gateway->queue('sendStatus', fn (array $arguments): array => [
+        'operations' => [
+            $created->json('data.operation.id') => [
+                'state' => 'not_found',
+            ],
+        ],
+    ]);
+    $this->withToken($this->device['token'])->getJson($lookup)->assertOk()
+        ->assertJsonPath('data.operation.id', $created->json('data.operation.id'))
+        ->assertJsonPath('data.operation.state', 'unknown');
+    $this->withToken($this->device['token'])->getJson('/v1/telegram/accounts/'.$this->account->id.'/sends?key=watch-send-never')
+        ->assertNotFound()->assertJsonPath('error.code', 'operation.not_found');
+    $other = issueTestToken(TokenType::Device)['token'];
+    $this->withToken($other)->getJson($lookup)->assertNotFound();
+    $this->withToken($this->device['token'])->getJson('/v1/telegram/accounts/'.$this->account->id.'/sends?key=short')->assertStatus(422);
+    $this->withToken($this->device['token'])->getJson('/v1/telegram/accounts/'.$this->account->id.'/sends')->assertStatus(422);
+    expect(MessageSend::query()->count())->toBe(1)
+        ->and(collect($this->gateway->calls)->where('method', 'sendMessage'))->toHaveCount(1);
+});

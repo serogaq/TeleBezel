@@ -115,6 +115,8 @@ struct AccountStore {
     account.sends.clear();
     account.send_messages.clear();
     account.sending_ids.clear();
+    account.media_demands.clear();
+    account.media_demand_order.clear();
     account.interests.clear();
     account.interest_counts.clear();
     account.interest_states.clear();

@@ -14,6 +14,7 @@ EXPECTED_KEYS = [
     "CHUNK_INDEX", "CHUNK_TOTAL", "CONFIG_ADDRESS", "CONFIG_SSL", "CONFIG_TOKEN", "ACCOUNT_ID", "MESSAGE_ID",
     "PAGE_OP", "LIST", "PAGE_LIMIT", "TEXT_LIMIT", "PAGE_FLAGS", "RETRY_AFTER", "CONFIG_DEFAULT_ACCOUNT",
     "DRAFT_ID", "TEMPLATE_INDEX", "TEMPLATES_REV", "ATTEMPT", "MEDIA_INDEX", "MEDIA_SPEC", "MEDIA_OFFSET", "MEDIA_TAG",
+    "INSTANCE", "BATCH_SEQ", "OUTCOME", "VIEW", "VIEW_LENGTH", "SYNC_FLAGS",
 ]
 # PebbleProcessInfo.virtual_size is a uint16 at offset 128: .text + .data + .bss must stay below 64 KiB.
 # The budget keeps headroom for later stages; long-lived state belongs on the heap.

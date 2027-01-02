@@ -29,7 +29,15 @@ function decode(protocol, bytes) {
     } else if (type === types.summary) {
       records.push({type: 'summary', connection: body.u8(), proxy: body.u8(), unreadChats: body.u32(), unreadMessages: body.u32()});
     } else if (type === types.status) {
-      records.push({type: 'status', connection: body.u8(), proxy: body.u8()});
+      records.push({type: 'status', connection: body.u8(), proxy: body.u8(), flags: body.u8(), code: body.u8()});
+    } else if (type === types.batch) {
+      records.push({type: 'batch', instance: body.u32(), account: body.str8(), view: body.u8(), list: body.u8(), chat: body.str8()});
+    } else if (type === types.chat_at) {
+      records.push({type: 'chat_at', index: body.u16()});
+    } else if (type === types.remove) {
+      records.push({type: 'remove', id: body.str8()});
+    } else if (type === types.invalidate) {
+      records.push({type: 'invalidate', view: body.u8(), reason: body.u8(), chat: body.str8(), message: body.str8(), index: body.u8()});
     } else if (type === types.chat) {
       records.push({type: 'chat', id: body.str8(), title: body.str8(), chatType: body.u8(), flags: body.u8(), unread: body.u16(),
         lastDate: body.u32(), previewKind: body.u8(), previewAction: body.u8(), previewDuration: body.u16(),

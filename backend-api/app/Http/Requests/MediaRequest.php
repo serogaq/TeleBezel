@@ -18,6 +18,7 @@ final class MediaRequest extends ApiFormRequest
             'budget' => ['required', 'integer', 'between:2048,28672'],
             'formats' => ['required', 'string', 'regex:/\A(p4|p2|p1)(,(p4|p2|p1)){0,2}\z/'],
             'reveal' => ['sometimes', 'string', 'in:0,1'],
+            'known_variant' => ['sometimes', 'string', 'regex:/\A[0-9a-f]{64}\z/'],
         ];
     }
 }

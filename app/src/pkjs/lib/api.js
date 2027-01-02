@@ -88,7 +88,12 @@ function create(XMLHttpRequestCtor, settingsStore, protocol, now, log) {
       return request(settings, 'GET', account(id) + '/chats/' + encodeURIComponent(chat) + '/messages/' + encodeURIComponent(message) + '/media' + query(params),
         callback, undefined, {timeout: 15000});
     },
-    updates: function(settings, id, params, callback) { return request(settings, 'GET', account(id) + '/updates' + query(params), callback); },
+    updates: function(settings, id, params, callback) {
+      return request(settings, 'GET', account(id) + '/updates' + query(params), callback, undefined, {timeout: 8000});
+    },
+    renewInterest: function(settings, id, chat, view, callback) {
+      return request(settings, 'PUT', account(id) + '/chats/' + encodeURIComponent(chat) + '/interests/' + encodeURIComponent(view), callback, {});
+    },
     releaseInterest: function(settings, id, chat, view, callback) {
       return request(settings, 'DELETE', account(id) + '/chats/' + encodeURIComponent(chat) + '/interests/' + encodeURIComponent(view), callback);
     },
@@ -99,6 +104,9 @@ function create(XMLHttpRequestCtor, settingsStore, protocol, now, log) {
     },
     sendStatus: function(settings, id, operation, callback) {
       return request(settings, 'GET', account(id) + '/sends/' + encodeURIComponent(operation), callback);
+    },
+    lookupSend: function(settings, id, key, callback) {
+      return request(settings, 'GET', account(id) + '/sends' + query({key: key}), callback);
     }
   };
 }

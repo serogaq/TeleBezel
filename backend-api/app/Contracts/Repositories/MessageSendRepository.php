@@ -16,6 +16,8 @@ interface MessageSendRepository
 
     public function owned(string $tokenId, string $accountId, string $id): ?MessageSendData;
 
+    public function byKey(string $tokenId, string $accountId, string $keyHash): ?MessageSendData;
+
     /** @param list<string> $ids
      * @return array<string, MessageSendData> */
     public function many(string $accountId, array $ids): array;

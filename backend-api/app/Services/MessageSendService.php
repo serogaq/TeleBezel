@@ -76,6 +76,13 @@ final readonly class MessageSendService
         return $this->refresh($send, $requestId);
     }
 
+    public function lookup(PrincipalContext $principal, string $uuid, string $idempotencyKey, string $requestId): MessageSendData
+    {
+        $send = $this->sends->byKey($principal->id, strtolower($uuid), hash('sha256', $idempotencyKey)) ?? throw new ApiException('operation.not_found', 404);
+
+        return $this->refresh($send, $requestId);
+    }
+
     /** @param array<string, mixed> $event */
     public function observe(array $event): ?MessageSendData
     {

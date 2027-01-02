@@ -7,7 +7,7 @@
 
 static TbHistoryConfig config(uint16_t capacity) {
   return (TbHistoryConfig){.capacity = capacity, .page_limit = 3, .text_limit = 64, .text_budget = 4096, .timeout = 10000,
-                           .refresh_interval = 60000, .followup_delays = {3000, 8000}};
+                           .recheck_delays = {3000, 8000}};
 }
 
 static void page(Buf *buf, int newest, int count) {
@@ -64,24 +64,22 @@ int main(void) {
   page(&buf, 30, 3);
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE | TB_FLAG_REFRESH_PENDING, &buf);
   ids(&history, "28,29,30");
-  assert(history.loaded && history.top == TB_TOP_MORE && history.followup_due == 4000 && fake.view_timer);
+  assert(history.loaded && history.top == TB_TOP_MORE && !fake.view_timer);
   assert(strcmp(history.items[2].text, "Message 30") == 0);
-
-  fake.now = 4000;
+  const int quiet = fake.sends;
+  fake.now += 120000;
   tb_history_timer(&history);
+  assert(fake.sends == quiet);
+
+  tb_history_refresh(&history);
   assert(fake_last(&fake)->page_op == TB_PAGE_OP_REFRESH);
   page(&buf, 31, 3);
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE | TB_FLAG_REFRESH_PENDING, &buf);
   ids(&history, "28,29,30,31");
-  assert(history.followup_due == 12000);
-  fake.now = 12000;
-  tb_history_timer(&history);
-  page(&buf, 31, 3);
-  reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE | TB_FLAG_REFRESH_PENDING, &buf);
-  assert(history.followup_due == 0 && history.periodic_due == 72000);
+  assert(!fake.view_timer);
 
   tb_history_load_older(&history);
-  assert(fake_last(&fake)->page_op == TB_PAGE_OP_NEXT && history.top == TB_TOP_LOADING);
+  assert(fake_last(&fake)->page_op == TB_PAGE_OP_NEXT && history.top == TB_TOP_LOADING && strcmp(fake_last(&fake)->message, "28") == 0);
   const int sends = fake.sends;
   tb_history_load_older(&history);
   tb_history_refresh(&history);
@@ -110,22 +108,22 @@ int main(void) {
   page(&buf, 25, 3);
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE, &buf);
   ids(&history, "23,24,25,26,27,28");
-  assert(history.truncated && history.periodic_due == 0 && history.top == TB_TOP_MORE);
+  assert(history.truncated && history.top == TB_TOP_MORE);
 
   tb_history_refresh(&history);
   assert(fake_last(&fake)->page_op == TB_PAGE_OP_FIRST);
   page(&buf, 33, 3);
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE, &buf);
   ids(&history, "31,32,33");
-  assert(!history.truncated && history.periodic_due != 0);
+  assert(!history.truncated);
 
-  fake.now = history.periodic_due;
-  tb_history_timer(&history);
+  history.follow = false;
+  tb_history_refresh(&history);
   assert(fake_last(&fake)->page_op == TB_PAGE_OP_REFRESH);
   page(&buf, 40, 3);
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE | TB_FLAG_REFRESH_PENDING, &buf);
   ids(&history, "31,32,33");
-  assert(history.truncated && history.followup_due == 0);
+  assert(history.truncated);
 
   tb_history_refresh(&history);
   page(&buf, 40, 3);
@@ -164,18 +162,14 @@ int main(void) {
   memset(&buf, 0, sizeof(buf));
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_PARTIAL | TB_FLAG_REFRESH_PENDING | TB_FLAG_HAS_MORE_UNKNOWN, &buf);
   assert(history.loaded && history.count == 0 && history.top == TB_TOP_WAITING && history.top_op == TB_PAGE_OP_REFRESH);
-  assert(history.followup_due != 0);
-  fake.now = history.followup_due;
-  tb_history_timer(&history);
+  tb_history_load_older(&history);
+  assert(fake_last(&fake)->page_op == TB_PAGE_OP_REFRESH);
   page(&buf, 5, 2);
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE, &buf);
   ids(&history, "4,5");
   assert(history.top == TB_TOP_MORE);
 
-  tb_history_set_active(&history, false);
-  assert(history.periodic_due == 0 && !fake.view_timer);
-  fake.now += 61000;
-  tb_history_set_active(&history, true);
+  tb_history_refresh(&history);
   assert(history.op == TB_HISTORY_REFRESH);
   const uint32_t pending = fake_last_sequence(&fake);
   tb_history_close(&history);
@@ -209,6 +203,56 @@ int main(void) {
   reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE, &older);
   ids(&history, "98,99,101,102");
   assert(history.items[1].album == 9 && history.items[0].media_count == 3);
+  tb_history_deinit(&history);
+
+  assert(tb_history_init(&history, &layer, fake_view_ports(&fake), config(4)));
+  tb_history_open(&history, ACCOUNT, CHAT, 1, false);
+  page(&buf, 13, 3);
+  reply(&fake, &layer, TB_RESULT_OK, TB_FLAG_HAS_MORE, &buf);
+  ids(&history, "11,12,13");
+  Buf single = {0};
+  message_record(&single, "14", "New");
+  TbCursor cursor;
+  TbCursor body;
+  uint8_t type = 0;
+  TbMessageRecord record;
+  tb_cursor_init(&cursor, single.data, single.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_message(&body, &record));
+  history.follow = true;
+  assert(tb_history_upsert(&history, &record));
+  ids(&history, "11,12,13,14");
+  memset(&single, 0, sizeof(single));
+  message_record(&single, "15", "Newer");
+  tb_cursor_init(&cursor, single.data, single.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_message(&body, &record));
+  assert(tb_history_upsert(&history, &record));
+  ids(&history, "12,13,14,15");
+  assert(!history.truncated && history.top == TB_TOP_MORE);
+  memset(&single, 0, sizeof(single));
+  message_record(&single, "13", "Edited in place");
+  tb_cursor_init(&cursor, single.data, single.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_message(&body, &record));
+  assert(tb_history_upsert(&history, &record));
+  ids(&history, "12,13,14,15");
+  assert(strcmp(history.items[1].text, "Edited in place") == 0);
+  memset(&single, 0, sizeof(single));
+  message_record(&single, "5", "Too old");
+  tb_cursor_init(&cursor, single.data, single.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_message(&body, &record));
+  assert(!tb_history_upsert(&history, &record));
+  ids(&history, "12,13,14,15");
+  history.follow = false;
+  memset(&single, 0, sizeof(single));
+  message_record(&single, "16", "Hidden");
+  tb_cursor_init(&cursor, single.data, single.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_message(&body, &record));
+  tb_history_upsert(&history, &record);
+  ids(&history, "12,13,14,15");
+  assert(history.truncated);
+  assert(tb_history_remove(&history, "13") && !tb_history_remove(&history, "13"));
+  ids(&history, "12,14,15");
+  tb_history_refresh(&history);
+  assert(!tb_history_upsert(&history, &record));
   tb_history_deinit(&history);
   return 0;
 }

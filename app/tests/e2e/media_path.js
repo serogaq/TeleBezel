@@ -4,14 +4,7 @@ var childProcess = require('child_process');
 var path = require('path');
 var protocol = require('../../src/pkjs/lib/protocol.generated');
 var settings = require('../../src/pkjs/lib/settings');
-var text = require('../../src/pkjs/lib/text');
-var codec = require('../../src/pkjs/lib/codec').create(protocol);
-var apiFactory = require('../../src/pkjs/lib/api');
-var transportFactory = require('../../src/pkjs/lib/transport');
-var leasesFactory = require('../../src/pkjs/lib/leases');
-var readerFactory = require('../../src/pkjs/lib/reader');
-var runtimeFactory = require('../../src/pkjs/lib/runtime');
-var XMLHttpRequest = require('../helpers/xhr');
+var e2e = require('./harness');
 var collect = require('../helpers/decode').collect;
 var mockApi = require('./mock_api');
 
@@ -49,42 +42,15 @@ function image(response) {
 
 function harness(address, token) {
   var memory = {};
-  var storage = {getItem: function(key) { return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : null; },
-    setItem: function(key, value) { memory[key] = String(value); }, removeItem: function(key) { delete memory[key]; }};
-  settings.save(storage, {address: address, ssl: false, token: token, photoMode: 'manual'});
-  var events = {};
-  var messages = [];
-  var pebble = {
-    addEventListener: function(name, callback) { events[name] = callback; },
-    sendAppMessage: function(message, success) { messages.push(message); setImmediate(success); },
-    openURL: function() {}
+  memory[settings.STORAGE_KEY] = JSON.stringify({address: address, ssl: false, token: token, photoMode: 'manual'});
+  var h = e2e.create(address, token, {memory: memory, inbox: 4096});
+  h.wait = function(current, timeout) {
+    return e2e.waitFor(function() {
+      var response = collect(protocol, h.messages, current);
+      return response && response.chunks.length === response.chunks[0].CHUNK_TOTAL ? response : null;
+    }, timeout || 20000, 'request ' + current);
   };
-  var transport = transportFactory.create(pebble);
-  var reader = readerFactory.create({api: apiFactory.create(XMLHttpRequest, settings, protocol), settings: settings, storage: storage,
-    protocol: protocol, codec: codec, text: text, transport: transport, leases: leasesFactory.create(storage)});
-  runtimeFactory.create({Pebble: pebble, Clay: function() {}, storage: storage, protocol: protocol, settings: settings, transport: transport,
-    reader: reader, configPage: {build: function() { return []; }}, localization: {resolve: function() { return {}; }}, locales: {en: {}},
-    getLocale: function() { return 'en'; }}).register();
-  events.ready();
-  var sequence = 0;
-  function send(payload) {
-    var current = ++sequence;
-    payload.REQUEST_SEQ = current;
-    events.appmessage({payload: payload});
-    return current;
-  }
-  function wait(current, timeout) {
-    return new Promise(function(resolve, reject) {
-      var started = Date.now();
-      (function poll() {
-        var response = collect(protocol, messages, current);
-        if (response && response.chunks.length === response.chunks[0].CHUNK_TOTAL) { resolve(response); return; }
-        if (Date.now() - started > (timeout || 20000)) { reject(new Error('timeout for request ' + current)); return; }
-        setTimeout(poll, 10);
-      })();
-    });
-  }
-  return {send: send, wait: wait, request: function(payload, timeout) { return wait(send(payload), timeout); }, messages: messages};
+  return h;
 }
 
 function mediaRequest(message, spec, extra) {
@@ -100,7 +66,7 @@ function run() {
     var h = harness('127.0.0.1:' + port, mockApi.TOKEN);
     var R = protocol.request;
     function mediaCalls() { return mock.log.filter(function(entry) { return /\/media$/.test(entry.path); }).length; }
-    return h.request({REQUEST_KIND: R.hello, INBOX_SIZE: 4096}, 1000).catch(function() { return null; }).then(function() {
+    return h.hello().then(function() {
       return h.request({REQUEST_KIND: R.bootstrap});
     }).then(function(boot) {
       assert.strictEqual(watchRecords(boot)[0].photoMode, protocol.photo_mode.manual);
@@ -128,11 +94,19 @@ function run() {
       assert.ok(response.chunks.every(function(chunk) { return !chunk.PAYLOAD || chunk.PAYLOAD.length <= 4096 - 96; }));
       var before = mediaCalls();
       return h.request(mediaRequest('69', ROUND)).then(function(again) {
-        assert.strictEqual(mediaCalls(), before, 'reopening the photo is served from the phone cache');
-        assert.deepStrictEqual(image(again), decoded);
+        assert.strictEqual(mediaCalls(), before + 1, 'reopening the photo is checked against the server');
+        var check = mock.log.filter(function(entry) { return /\/media$/.test(entry.path); }).pop();
+        assert.ok(/^[0-9a-f]{64}$/.test(check.query.known_variant), 'the check names the cached variant');
+        assert.deepStrictEqual(image(again), decoded, 'an unchanged variant is served from the phone cache');
         return h.request(mediaRequest('69', ROUND, {MEDIA_OFFSET: 500, MEDIA_TAG: info.tag}));
       }).then(function(resumed) {
         assert.strictEqual(resumed.records[1].offset, 500, 'a resumed transfer continues from the offset');
+        mock.control({action: 'photo', chat: CHAT, id: '69'});
+        return h.request(mediaRequest('69', ROUND, {MEDIA_OFFSET: 500, MEDIA_TAG: info.tag}));
+      }).then(function(replaced) {
+        var head = watchRecords(replaced)[0];
+        assert.notStrictEqual(head.tag, info.tag, 'a replaced attachment arrives with a new tag');
+        assert.strictEqual(replaced.records[1].offset, 0, 'a new variant is never resumed from the old offset');
       });
     }).then(function() {
       return h.request(mediaRequest('69', RECT));

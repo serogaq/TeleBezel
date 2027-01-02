@@ -41,7 +41,7 @@ static inline void fake_view_cancel(void *context) { ((Fake *)context)->view_tim
 
 static inline TbRequestPorts fake_request_ports(Fake *fake) { return (TbRequestPorts){fake_send, fake_schedule, fake_cancel, fake_now, fake}; }
 static inline TbViewPorts fake_view_ports(Fake *fake) { return (TbViewPorts){fake_changed, fake_view_schedule, fake_view_cancel, fake_now, fake}; }
-static const TbRequestArgs *fake_last(const Fake *fake) { return &fake->sent[fake->sends - 1]; }
+static inline const TbRequestArgs *fake_last(const Fake *fake) { return &fake->sent[fake->sends - 1]; }
 static inline uint32_t fake_last_sequence(const Fake *fake) { return fake->sequences[fake->sends - 1]; }
 
 typedef struct {

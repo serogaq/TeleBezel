@@ -110,5 +110,17 @@ int main(void) {
   fake.now = 95;
   tb_requests_tick(&layer);
   assert(!tb_requests_pending(&layer, wrapped));
+  Log oneway = {0};
+  TbRequestLayer posts;
+  tb_requests_init(&posts, fake_request_ports(&fake));
+  TbRequestArgs applied = {.kind = TB_REQUEST_APPLIED, .instance = 5, .batch = 3, .outcome = TB_OUTCOME_DEFERRED};
+  assert(tb_requests_post(&posts, &applied, 1000));
+  const uint32_t posted = fake_last_sequence(&fake);
+  assert(fake_last(&fake)->batch == 3 && tb_requests_pending(&posts, posted));
+  tb_requests_sent(&posts, posted);
+  assert(!tb_requests_pending(&posts, posted) && oneway.count == 0);
+  const uint32_t plain = tb_requests_submit(&posts, &args, 1000, 1, false, done, &oneway);
+  tb_requests_sent(&posts, plain);
+  assert(tb_requests_pending(&posts, plain));
   return 0;
 }

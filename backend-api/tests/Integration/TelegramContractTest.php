@@ -801,6 +801,93 @@ test('after a runtime restart a pending send becomes unknown and is never sent a
     ])['sends'])->toBe([]);
 });
 
+test('a lost send answer is found by its key without sending again', function (): void {
+    $url = contractSendReady($this);
+    $this->td->control([
+        'op' => 'auto_send',
+    ]);
+    $operation = $this->withHeader('Idempotency-Key', 'functional-send-8')->postJson($url, [
+        'text' => 'Lost answer',
+    ])->assertStatus(202)->json('data.operation');
+    $this->getJson($this->base.'/sends?key=functional-send-8')->assertOk()
+        ->assertJsonPath('data.operation.id', $operation['id'])
+        ->assertJsonPath('data.operation.state', $operation['state']);
+    $this->getJson($this->base.'/sends?key=functional-send-never')->assertNotFound()->assertJsonPath('error.code', 'operation.not_found');
+    expect($this->td->control([
+        'op' => 'stats',
+    ])['sends'])->toHaveCount(1);
+});
+
+test('changed messages are read by id and older pages start before a message', function (): void {
+    contractState($this, 'ready');
+    $this->withToken($this->device['token']);
+    $this->td->control([
+        'op' => 'chat',
+    ]);
+    contractEventually(fn () => isset(app(TdlibGateway::class)->chats($this->account, [
+        'list' => 'main',
+    ], (string) Str::uuid())['items'][0]));
+    $history = $this->base.'/chats/42/messages?view_id='.$this->view;
+    $this->td->control([
+        'op' => 'response',
+        'function' => 'message',
+        'kind' => 'message',
+        'item' => [
+            'id' => '55',
+            'text' => 'Edited elsewhere',
+        ],
+    ]);
+    $this->td->control([
+        'op' => 'response',
+        'function' => 'message',
+        'code' => 404,
+    ]);
+    $page = $this->getJson($history.'&ids=55,56,55')->assertOk()->json('data');
+    expect(collect($page['items'])->pluck('id')->all())->toBe(['55'])
+        ->and($page['items'][0]['content']['text'])->toBe('Edited elsewhere')
+        ->and($page['missing'])->toBe(['56']);
+    $this->td->control([
+        'op' => 'response',
+        'function' => 'history',
+        'kind' => 'history',
+        'items' => [[
+            'id' => '54',
+        ], [
+            'id' => '53',
+        ]],
+    ]);
+    $this->getJson($history.'&limit=2&before_message_id=55')->assertOk()->assertJsonPath('data.items.0.id', '54');
+    $this->getJson($history.'&ids=55&before_message_id=55')->assertStatus(422);
+    $this->getJson($history.'&ids='.implode(',', range(1, 21)))->assertStatus(422);
+});
+
+test('unread counters reach the watch as coalesced events per list', function (): void {
+    contractState($this, 'ready');
+    $this->withToken($this->device['token']);
+    $cursor = $this->getJson($this->base.'/updates?types=unread')->assertOk()->json('data.cursor');
+    $this->td->control([
+        'op' => 'unread',
+        'chats' => 2,
+        'messages' => 5,
+    ]);
+    $this->td->control([
+        'op' => 'unread',
+        'list' => 'archive',
+        'chats' => 1,
+        'messages' => 1,
+    ]);
+    contractEventually(fn () => count(app(TdlibGateway::class)->updates($this->account, [
+        'cursor' => $cursor,
+    ], (string) Str::uuid())['items']) >= 2);
+    $events = $this->getJson($this->base.'/updates?types=unread&cursor='.urlencode($cursor))->assertOk()->json('data.events');
+    expect(collect($events)->pluck('type')->unique()->values()->all())->toBe(['unread_changed'])
+        ->and(collect($events)->pluck('list')->unique()->sort()->values()->all())->toBe(['archive', 'main'])
+        ->and(count($events))->toBeLessThanOrEqual(3);
+    $this->getJson($this->base.'/chats?list=main')->assertOk()
+        ->assertJsonPath('data.unread.chats', 2)
+        ->assertJsonPath('data.unread.messages', 5);
+});
+
 function contractPhoto(string $id, bool $spoiler = false): array
 {
     return [

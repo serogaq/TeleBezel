@@ -1,10 +1,25 @@
 {
 	email {$ACME_EMAIL}
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 35s
+			write 40s
+			idle 2m
+		}
+	}
 }
 
 {$TELEBEZEL_DOMAIN} {
 	encode zstd gzip
-	reverse_proxy backend-api:8080
+	reverse_proxy backend-api:8080 {
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 35s
+			read_timeout 35s
+			write_timeout 35s
+		}
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server

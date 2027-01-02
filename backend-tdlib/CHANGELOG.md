@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A history item that changed after the read's fence and left the cache is
+  dropped and the page marked partial instead of returning stale data.
+
 ### Added
 
+- `unread_changed` (coalesced per list) and `media_changed` (ready or failed
+  downloads the watch asked for) journal events.
+- Message reads by `ids` and pages before `before_message_id`.
 - `GET /internal/v1/accounts/{uuid}/chats/{chat}/messages/{message}/media`:
   album lookup, spoiler and restriction states, the smallest photo size that
   covers the watch, asynchronous downloads with backoff and abandonment, and
@@ -30,5 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `/updates` uses its own slot class and never waits behind TDLib reads.
+- `send_changed` keeps `temporary_message_id` after the send settles.
 - The image is based on Debian 13.7, which carries the fixed pcre2 and OpenSSL
   packages flagged by the image scan.

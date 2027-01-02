@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define TB_REQUEST_SLOTS 4
+#define TB_REQUEST_SLOTS 5
 #define TB_ACCOUNT_ID_SIZE 37
 #define TB_TELEGRAM_ID_SIZE 21
 #define TB_QUEUE_RETRY_MS 100
@@ -30,6 +30,12 @@ typedef struct {
   uint8_t media_spec[TB_MEDIA_SPEC_SIZE];
   uint32_t media_offset;
   uint32_t media_tag;
+  uint32_t instance;
+  uint16_t batch;
+  uint16_t length;
+  uint8_t view;
+  uint8_t outcome;
+  uint8_t flags;
 } TbRequestArgs;
 
 typedef struct {
@@ -59,6 +65,7 @@ typedef struct {
   bool queued;
   bool resend_on_timeout;
   bool unreachable;
+  bool oneway;
   uint8_t attempts;
   uint8_t max_attempts;
   uint16_t next_chunk;
@@ -82,6 +89,8 @@ typedef struct {
 void tb_requests_init(TbRequestLayer *layer, TbRequestPorts ports);
 uint32_t tb_requests_submit(TbRequestLayer *layer, const TbRequestArgs *args, uint32_t timeout, uint8_t max_attempts,
                             bool resend_on_timeout, TbRequestCallback callback, void *owner);
+bool tb_requests_post(TbRequestLayer *layer, const TbRequestArgs *args, uint32_t timeout);
+void tb_requests_sent(TbRequestLayer *layer, uint32_t sequence);
 bool tb_requests_chunk(TbRequestLayer *layer, uint32_t sequence, const TbResponse *chunk);
 bool tb_requests_response(TbRequestLayer *layer, uint32_t sequence, int32_t result);
 void tb_requests_send_failed(TbRequestLayer *layer, uint32_t sequence, bool unreachable);

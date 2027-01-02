@@ -5,8 +5,7 @@
 #define ACCOUNT "00112233-4455-4677-8899-aabbccddeeff"
 
 static TbChatsConfig config(void) {
-  return (TbChatsConfig){.capacity = 5, .page_limit = 3, .text_limit = 40, .text_budget = 2048, .timeout = 10000,
-                         .refresh_interval = 60000, .stale_after = 30000};
+  return (TbChatsConfig){.capacity = 5, .page_limit = 3, .text_limit = 40, .text_budget = 2048, .timeout = 10000};
 }
 
 int main(void) {
@@ -29,15 +28,16 @@ int main(void) {
   Buf rest = {0};
   chat_record(&rest, "43", "Bob", "");
   uint32_t sequence = fake_last_sequence(&fake);
+  const int redraws = fake.changed;
   deliver(&layer, sequence, TB_RESULT_OK, TB_FLAG_HAS_MORE | TB_FLAG_CONNECTION_NOT_READY, &page, 0, 2);
-  assert(chats.count == 2 && chats.load == TB_CHATS_FIRST);
+  assert(chats.count == 2 && chats.load == TB_CHATS_FIRST && fake.changed == redraws);
   deliver(&layer, sequence, TB_RESULT_OK, TB_FLAG_HAS_MORE, &rest, 1, 2);
   assert(chats.count == 3 && chats.load == TB_CHATS_IDLE && chats.tail == TB_TAIL_MORE && chats.loaded);
   assert(chats.connection_not_ready && strcmp(chats.items[0].id, "-1009007199254740993") == 0);
   assert(chats.connection == TB_CONNECTION_UPDATING && chats.proxy && chats.unread_chats == 4 && chats.unread_messages == 17);
   assert(chats.summary_revision == 1);
   assert(strcmp(chats.items[0].title, "Группа") == 0 && strcmp(chats.items[1].preview, "hello") == 0 && chats.items[2].preview == NULL);
-  assert(fake.view_timer && fake.view_delay == 60000);
+  assert(fake.changed == redraws + 1 && !fake.view_timer);
 
   tb_chats_load_more(&chats);
   assert(fake_last(&fake)->page_op == TB_PAGE_OP_NEXT && chats.load == TB_CHATS_MORE);
@@ -69,19 +69,29 @@ int main(void) {
   deliver(&layer, fake_last_sequence(&fake), TB_RESULT_OK, 0, &refreshed, 0, 1);
   assert(chats.count == 1 && chats.tail == TB_TAIL_END && chats.error == TB_ERROR_NONE && tb_chats_find(&chats, "46") == 0);
 
-  tb_chats_set_active(&chats, false);
-  assert(!fake.view_timer);
-  fake.now += 10000;
-  tb_chats_set_active(&chats, true);
-  assert(fake.view_timer && chats.load == TB_CHATS_IDLE);
-  fake.now += 30000;
-  tb_chats_set_active(&chats, true);
-  assert(chats.load == TB_CHATS_REFRESH);
-  deliver(&layer, fake_last_sequence(&fake), TB_RESULT_OK, TB_FLAG_HAS_MORE_UNKNOWN, &refreshed, 0, 1);
-  assert(chats.tail == TB_TAIL_UNKNOWN);
-  fake.now += 60000;
-  tb_chats_timer(&chats);
-  assert(chats.load == TB_CHATS_REFRESH);
+  Buf update = {0};
+  chat_record(&update, "47", "Frank", "first");
+  TbCursor cursor;
+  TbCursor body;
+  uint8_t type = 0;
+  TbChatRecord record;
+  tb_cursor_init(&cursor, update.data, update.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_chat(&body, &record));
+  assert(tb_chats_upsert(&chats, &record, 0) && chats.count == 2 && strcmp(chats.items[0].id, "47") == 0 && strcmp(chats.items[1].id, "46") == 0);
+  Buf moved = {0};
+  chat_record(&moved, "46", "Eve renamed", "moved");
+  tb_cursor_init(&cursor, moved.data, moved.length);
+  assert(tb_codec_next(&cursor, &type, &body) && tb_codec_chat(&body, &record));
+  assert(tb_chats_upsert(&chats, &record, 0) && chats.count == 2 && strcmp(chats.items[0].title, "Eve renamed") == 0 && strcmp(chats.items[1].id, "47") == 0);
+  assert(tb_chats_upsert(&chats, &record, -1) && strcmp(chats.items[0].id, "46") == 0);
+  assert(tb_chats_remove(&chats, "47") && chats.count == 1 && !tb_chats_remove(&chats, "47"));
+  TbSummaryRecord summary = {TB_CONNECTION_READY, 0, 9, 10};
+  const uint32_t revision = chats.summary_revision;
+  tb_chats_summary(&chats, &summary);
+  assert(chats.unread_chats == 9 && chats.unread_messages == 10 && chats.summary_revision == revision + 1);
+  const size_t used = chats.budget.used;
+  tb_chats_remove(&chats, "46");
+  assert(chats.budget.used < used && chats.count == 0);
 
   tb_chats_set_list(&chats, TB_LIST_ARCHIVE);
   assert(fake_last(&fake)->list == TB_LIST_ARCHIVE && chats.count == 0);
@@ -93,20 +103,5 @@ int main(void) {
   assert(chats.unread_chats == 0 && chats.unread_messages == 0 && !chats.proxy);
   tb_chats_deinit(&chats);
 
-  TbChatsConfig manual = config();
-  manual.refresh_interval = 0;
-  manual.stale_after = 0;
-  assert(tb_chats_init(&chats, &layer, fake_view_ports(&fake), manual));
-  tb_chats_open(&chats, ACCOUNT, TB_LIST_MAIN);
-  Buf single = {0};
-  chat_record(&single, "42", "Ada", "hello");
-  deliver(&layer, fake_last_sequence(&fake), TB_RESULT_OK, 0, &single, 0, 1);
-  assert(chats.loaded && !fake.view_timer);
-  const int quiet = fake.sends;
-  tb_chats_set_active(&chats, false);
-  fake.now += 600000;
-  tb_chats_set_active(&chats, true);
-  assert(fake.sends == quiet && chats.load == TB_CHATS_IDLE && !fake.view_timer);
-  tb_chats_deinit(&chats);
   return 0;
 }

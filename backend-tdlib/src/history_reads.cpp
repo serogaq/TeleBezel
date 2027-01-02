@@ -3,6 +3,7 @@
 #include "telebezel/runtime/components.hpp"
 #include "telebezel/status.hpp"
 #include <algorithm>
+#include <map>
 #include <td/telegram/td_api.h>
 #include <unordered_set>
 namespace telebezel::runtime {
@@ -55,12 +56,29 @@ ReadModelService::HistoryPage ReadModelService::fetch_history(std::int32_t clien
 }
 
 nlohmann::json ReadModelService::messages(const std::string &uuid, std::int64_t chat_id, std::size_t limit,
-                                          const std::string &cursor) {
+                                          const std::string &cursor, std::int64_t before_message_id) {
   const auto opened = begin_read(uuid);
   if (!opened)
     return safe_error("authorization.invalid_state", 409);
   const auto &fence = *opened;
   std::int64_t anchor = 0;
+  if (before_message_id > 0) {
+    bool known = false;
+    {
+      std::lock_guard lock(context_.mutex_);
+      const auto *const account = fenced_account(uuid, fence);
+      if (account == nullptr)
+        return safe_error("sync.resync_required", 409);
+      known = account->chats.contains(chat_id);
+    }
+    if (!known) {
+      const auto chat =
+          broker_.request(fence.client, td_api::make_object<td_api::getChat>(chat_id), std::chrono::seconds(2));
+      if (!chat || chat->get_id() != td_api::chat::ID)
+        return safe_error("chat.not_found", 404);
+    }
+    anchor = before_message_id;
+  }
   const std::string prefix =
       "h:" + std::to_string(fence.authorization_generation) + ":" + fence.epoch + ":" + std::to_string(chat_id) + ":";
   const auto make_cursor = [&](std::int64_t id) {
@@ -86,6 +104,7 @@ nlohmann::json ReadModelService::messages(const std::string &uuid, std::int64_t 
   auto page = fetch_history(fence.client, chat_id, anchor, limit, true, deadline);
   auto items = std::move(page.items);
   nlohmann::json result;
+  bool changed_away = false;
   {
     std::lock_guard lock(context_.mutex_);
     auto *const account = fenced_account(uuid, fence);
@@ -95,10 +114,14 @@ nlohmann::json ReadModelService::messages(const std::string &uuid, std::int64_t 
       decorate_sender(*account, item);
       const auto id = reads::projection_id(item);
       if (const auto *const changed = reads::changed_since(*account, fence, chat_id, id)) {
-        if (changed->value("type", "") == "message_deleted")
+        if (changed->value("type", "") == "message_deleted") {
           item = nullptr;
-        else if (const auto current = account->messages.find({chat_id, id}); current != account->messages.end())
+        } else if (const auto current = account->messages.find({chat_id, id}); current != account->messages.end()) {
           item = current->second;
+        } else {
+          item = nullptr;
+          changed_away = true;
+        }
       } else {
         context_.put_message(*account, {chat_id, id}, item);
       }
@@ -119,7 +142,7 @@ nlohmann::json ReadModelService::messages(const std::string &uuid, std::int64_t 
     const bool progressed = !items.empty() && (anchor == 0 || last_id < anchor);
     // partial: the page could not be completed from local storage, unlike
     // local_exhausted, which says nothing older than the anchor exists locally.
-    const bool partial = page.failed || (!full && !page.exhausted);
+    const bool partial = page.failed || changed_away || (!full && !page.exhausted);
     result = ReadEnvelope::capture(cursors_, *account, fence)
                  .wrap({{"items", items},
                         {"partial", partial},
@@ -131,9 +154,10 @@ nlohmann::json ReadModelService::messages(const std::string &uuid, std::int64_t 
                         {"retry_cursor", partial ? nlohmann::json(cursor.empty() ? make_cursor(anchor) : cursor)
                                                  : nlohmann::json(nullptr)},
                         {"refresh", "pending"},
-                        {"fallback_reason", page.deadline ? nlohmann::json("read.deadline")
-                                            : page.failed ? nlohmann::json("read.unavailable")
-                                                          : nlohmann::json(nullptr)}},
+                        {"fallback_reason", page.deadline  ? nlohmann::json("read.deadline")
+                                            : page.failed  ? nlohmann::json("read.unavailable")
+                                            : changed_away ? nlohmann::json("read.changed")
+                                                           : nlohmann::json(nullptr)}},
                        "tdlib_local");
   }
   auto job = refresh_job(RefreshKind::history, uuid, fence, chat_id,
@@ -142,6 +166,87 @@ nlohmann::json ReadModelService::messages(const std::string &uuid, std::int64_t 
   job.limit = limit;
   result["refresh"] = enqueue_refresh(std::move(job));
   return result;
+}
+
+nlohmann::json ReadModelService::messages_by_ids(const std::string &uuid, std::int64_t chat_id,
+                                                 const std::vector<std::int64_t> &ids) {
+  const auto opened = begin_read(uuid);
+  if (!opened)
+    return safe_error("authorization.invalid_state", 409);
+  const auto &fence = *opened;
+  std::map<std::int64_t, nlohmann::json> found;
+  std::vector<std::int64_t> wanted;
+  {
+    std::lock_guard lock(context_.mutex_);
+    const auto *const account = fenced_account(uuid, fence);
+    if (account == nullptr)
+      return safe_error("sync.resync_required", 409);
+    for (const auto id : ids) {
+      if (const auto cached = account->messages.find({chat_id, id}); cached != account->messages.end())
+        found[id] = cached->second;
+      else
+        wanted.push_back(id);
+    }
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+  bool partial = false;
+  std::map<std::int64_t, nlohmann::json> fetched;
+  for (const auto id : wanted) {
+    const auto remaining =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (remaining <= std::chrono::milliseconds(0)) {
+      partial = true;
+      break;
+    }
+    const auto response = broker_.request(fence.client, td_api::make_object<td_api::getMessageLocally>(chat_id, id),
+                                          std::min<std::chrono::milliseconds>(std::chrono::seconds(2), remaining));
+    if (!response) {
+      partial = true;
+      continue;
+    }
+    if (response->get_id() == td_api::message::ID)
+      fetched[id] = message_projection(static_cast<const td_api::message &>(*response));
+    else if (!td_error_code(response, 404))
+      partial = true;
+  }
+  std::lock_guard lock(context_.mutex_);
+  auto *const account = fenced_account(uuid, fence);
+  if (account == nullptr)
+    return safe_error("sync.resync_required", 409);
+  nlohmann::json items = nlohmann::json::array();
+  nlohmann::json missing = nlohmann::json::array();
+  for (const auto id : ids) {
+    if (const auto cached = found.find(id); cached != found.end()) {
+      auto item = cached->second;
+      decorate_sender(*account, item);
+      items.push_back(std::move(item));
+      continue;
+    }
+    const auto changed = reads::changed_since(*account, fence, chat_id, id);
+    const auto current = account->messages.find({chat_id, id});
+    if (changed != nullptr && changed->value("type", "") != "message_deleted" && current != account->messages.end()) {
+      items.push_back(current->second);
+      continue;
+    }
+    const auto loaded = fetched.find(id);
+    if (changed == nullptr && loaded != fetched.end()) {
+      auto item = loaded->second;
+      decorate_sender(*account, item);
+      context_.put_message(*account, {chat_id, id}, item);
+      items.push_back(std::move(item));
+      continue;
+    }
+    if (changed != nullptr && changed->value("type", "") != "message_deleted")
+      partial = true;
+    missing.push_back(std::to_string(id));
+  }
+  return ReadEnvelope::capture(cursors_, *account, fence)
+      .wrap({{"items", items},
+             {"missing", missing},
+             {"partial", partial},
+             {"refresh", "unchanged"},
+             {"fallback_reason", partial ? nlohmann::json("read.unavailable") : nlohmann::json(nullptr)}},
+            "tdlib_local");
 }
 
 nlohmann::json ReadModelService::message(const std::string &uuid, std::int64_t chat_id, std::int64_t message_id) {

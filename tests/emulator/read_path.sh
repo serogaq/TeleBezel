@@ -8,6 +8,7 @@ sdk="${PEBBLE_SDK_VERSION:?PEBBLE_SDK_VERSION is required}"
 pbw="$root/app/build/app.pbw"
 out="$root/app/build/emulator/$platform"
 python=$(head -1 "$(command -v pebble)" | sed 's/^#!//')
+export PYTHONPATH="$root/tests/emulator/pypkjs${PYTHONPATH:+:$PYTHONPATH}"
 test -f "$pbw" || { echo "Build the app first: make app-emulator-check builds it with TB_DIAG=1" >&2; exit 1; }
 rm -rf "$out"
 mkdir -p "$out"

@@ -1,0 +1,307 @@
+openapi: 3.1.0
+info:
+  title: TeleBezel API
+  version: 0.5.0
+  description: >-
+    Bearer tokens are device (read, send, preferences) or maintenance (manage). A route outside the token's
+    permissions answers auth.insufficient_scope (403); an account outside the token's claims answers account.not_found.
+servers:
+  - url: https://telebezel.example
+security:
+  - bearerAuth: []
+paths:
+  /v1/telegram/accounts:
+    post:
+      description: Store a durable account creation intent; maintenance token or web session only.
+      parameters:
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+      responses:
+        '202': {description: Accepted operation with desired and applied revisions}
+        '409': {$ref: '#/components/responses/SafeError'}
+  /v1/telegram/accounts/{account}/logout:
+    post:
+      description: Store a durable logout intent; maintenance token or web session only.
+      parameters: [{$ref: '#/components/parameters/Account'}]
+      responses: {'202': {description: Accepted operation}, '403': {$ref: '#/components/responses/SafeError'}}
+  /v1/telegram/accounts/{account}/proxy:
+    put:
+      description: Compare and swap the desired proxy configuration; maintenance token or web session only.
+      parameters: [{$ref: '#/components/parameters/Account'}]
+      responses: {'202': {description: Accepted operation}, '409': {$ref: '#/components/responses/SafeError'}}
+  /v1/device/preferences:
+    get: {responses: {'200': {description: Device preferences}}}
+    put: {responses: {'200': {description: Updated device preferences}}}
+  /v1/devices:
+    post:
+      description: Issue a device token; maintenance token or web session only. The token is returned once.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string, maxLength: 100}}}}}}
+      responses: {'201': {description: Device token, returned once}, '409': {$ref: '#/components/responses/SafeError'}}
+  /v1/quick-replies:
+    get:
+      description: Quick replies in display order; device and maintenance tokens.
+      responses:
+        '200':
+          description: Items and a revision that grows with every change
+          content: {application/json: {schema: {type: object, properties: {data: {type: object, required: [items, revision], properties: {items: {type: array, items: {type: object, properties: {id: {type: string}, text: {type: string}}}}, revision: {type: integer}}}}}}}
+  /v1/telegram/accounts/{account}/chats:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {in: query, name: list, schema: {type: string, enum: [main, archive], default: main}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {in: query, name: cursor, schema: {type: string}}
+      responses: {'200': {description: Live ordered chat page; it has no refresh field, content: {application/json: {schema: {$ref: '#/components/schemas/Page'}}}}, '409': {description: authorization.invalid_state for an account that is not authorized, or an unusable cursor, $ref: '#/components/responses/SafeError'}}
+  /v1/telegram/accounts/{account}/chats/{chat}/messages:
+    post:
+      description: >-
+        Send a text message; device token only. The same Idempotency-Key with the same request returns the stored
+        operation, with a different request operation.conflict. The answer is 202 before Telegram confirms the send.
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {$ref: '#/components/parameters/Chat'}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [text], properties: {text: {type: string, description: 'NFC-normalized, 1 to 4096 UTF-16 units'}, reply_to_message_id: {type: [string, 'null'], pattern: '^[1-9][0-9]{0,18}$'}}}}}
+      responses:
+        '202': {description: Send operation, content: {application/json: {schema: {type: object, properties: {data: {type: object, properties: {operation: {$ref: '#/components/schemas/SendOperation'}}}}}}}}
+        '403': {description: auth.insufficient_scope; refusals by Telegram arrive as a failed operation, $ref: '#/components/responses/SafeError'}
+        '409': {description: operation.conflict or authorization.invalid_state, $ref: '#/components/responses/SafeError'}
+        '422': {description: message.text_too_long or request.invalid, $ref: '#/components/responses/SafeError'}
+        '429': {description: message.send_rate_limited, $ref: '#/components/responses/SafeError'}
+        '503': {description: The adapter could not be reached; nothing was sent, $ref: '#/components/responses/SafeError'}
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {$ref: '#/components/parameters/Chat'}
+        - {$ref: '#/components/parameters/View'}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 50, default: 30}}
+        - {in: query, name: cursor, schema: {type: string}}
+        - {in: query, name: retry_cursor, description: Repeats a partial page; must not be combined with cursor, schema: {type: string}}
+        - {in: query, name: before_message_id, description: Reads the page older than this message; excludes cursor and ids, schema: {type: string, pattern: '^[1-9][0-9]{0,18}$'}}
+        - {in: query, name: ids, description: 'Up to 20 comma-separated message ids read from the cache or the local database; duplicates are dropped. The answer lists the found items and the ids in missing; excludes cursor and before_message_id', schema: {type: string}}
+      responses:
+        '200': {description: History page with freshness metadata, content: {application/json: {schema: {$ref: '#/components/schemas/Page'}}}}
+        '409': {$ref: '#/components/responses/SafeError'}
+        '422': {$ref: '#/components/responses/SafeError'}
+        '503': {description: The account already holds its share of read workers, $ref: '#/components/responses/SafeError'}
+  /v1/telegram/accounts/{account}/chats/{chat}/messages/{message}/media:
+    get:
+      description: >-
+        Prepare the image of a message, or of one item of its album, for a watch screen. The request
+        states the screen, whether it is round, how many bytes the watch can spare and which bit depths
+        it can draw; the answer is a TBI1 image that never exceeds that budget, or a state that explains
+        why there is none yet. Every request is authorised and checked against Telegram before the
+        rendition cache is consulted. Device token only; images have their own limit of 40 requests
+        per minute that does not consume the general budget.
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {$ref: '#/components/parameters/Chat'}
+        - {in: path, name: message, required: true, schema: {type: string, pattern: '^-?[1-9][0-9]*$'}}
+        - {in: query, name: index, schema: {type: integer, minimum: 0, maximum: 9, default: 0}, description: Album item, oldest first}
+        - {in: query, name: width, required: true, schema: {type: integer, minimum: 16, maximum: 260}}
+        - {in: query, name: height, required: true, schema: {type: integer, minimum: 16, maximum: 260}}
+        - {in: query, name: shape, required: true, schema: {type: string, enum: [rect, round]}}
+        - {in: query, name: budget, required: true, schema: {type: integer, minimum: 2048, maximum: 28672}, description: Bytes the watch can allocate; rounded down to KiB}
+        - {in: query, name: formats, required: true, schema: {type: string, pattern: '^(p4|p2|p1)(,(p4|p2|p1)){0,2}$'}}
+        - {in: query, name: reveal, schema: {type: string, enum: ['0', '1'], default: '0'}, description: Show an image hidden by a spoiler}
+        - {in: query, name: known_variant, schema: {type: string, pattern: '^[0-9a-f]{64}$'}, description: The variant of an image the client still holds; when it is current the answer is unchanged without bytes}
+      responses:
+        '200': {description: A state and, when ready, the rendition; private no-store, content: {application/json: {schema: {type: object, properties: {data: {$ref: '#/components/schemas/MediaRendition'}}}}}}
+        '403': {$ref: '#/components/responses/SafeError'}
+        '404': {description: account.not_found or message.cache_miss, $ref: '#/components/responses/SafeError'}
+        '409': {$ref: '#/components/responses/SafeError'}
+        '422': {$ref: '#/components/responses/SafeError'}
+        '429': {$ref: '#/components/responses/SafeError'}
+        '503': {description: service.tdlib_unavailable or service.media_unavailable, $ref: '#/components/responses/SafeError'}
+  /v1/telegram/accounts/{account}/sends/{operation}:
+    get:
+      description: State of a send made with the same token; device token only.
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {in: path, name: operation, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Send operation, content: {application/json: {schema: {type: object, properties: {data: {type: object, properties: {operation: {$ref: '#/components/schemas/SendOperation'}}}}}}}}
+        '404': {description: operation.not_found, $ref: '#/components/responses/SafeError'}
+  /v1/telegram/accounts/{account}/sends:
+    get:
+      description: Find a send by the Idempotency-Key of a POST whose answer was lost; never creates a send. Device token only.
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {in: query, name: key, required: true, schema: {type: string, minLength: 8, maxLength: 200}}
+      responses:
+        '200': {description: Send operation, content: {application/json: {schema: {type: object, properties: {data: {type: object, properties: {operation: {$ref: '#/components/schemas/SendOperation'}}}}}}}}
+        '404': {description: operation.not_found, $ref: '#/components/responses/SafeError'}
+        '422': {$ref: '#/components/responses/SafeError'}
+  /v1/telegram/accounts/{account}/updates:
+    get:
+      parameters:
+        - {$ref: '#/components/parameters/Account'}
+        - {in: query, name: cursor, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, maximum: 100, default: 100}}
+        - {in: query, name: types, description: 'Comma-separated event groups: chat, message, send, connection, unread, media; all by default', schema: {type: string}}
+      responses:
+        '200':
+          description: >-
+            The single event endpoint: a replayable invalidation journal plus the current Telegram connection status.
+            Clients poll it with the last cursor it returned and wait=0; it has its own limit of 120 requests per minute
+            per token. A lost range answers sync.resync_required (409).
+          content: {application/json: {schema: {type: object, properties: {data: {type: object, required: [events, cursor, has_more, status], properties: {events: {type: array, items: {$ref: '#/components/schemas/UpdateEvent'}}, cursor: {type: string}, has_more: {type: boolean}, status: {$ref: '#/components/schemas/ConnectionStatus'}}}}}}}
+        '409': {$ref: '#/components/responses/SafeError'}
+  /v1/telegram/accounts/{account}/chats/{chat}/interests/{view}:
+    put:
+      parameters: [{$ref: '#/components/parameters/Account'}, {$ref: '#/components/parameters/Chat'}, {$ref: '#/components/parameters/ViewPath'}]
+      responses: {'200': {description: Lease created or refreshed}, '429': {$ref: '#/components/responses/SafeError'}}
+    delete:
+      parameters: [{$ref: '#/components/parameters/Account'}, {$ref: '#/components/parameters/Chat'}, {$ref: '#/components/parameters/ViewPath'}]
+      responses: {'200': {description: Lease released}}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  parameters:
+    Account: {in: path, name: account, required: true, schema: {type: string, format: uuid}}
+    Chat: {in: path, name: chat, required: true, schema: {type: string, pattern: '^-?[1-9][0-9]*$'}}
+    View: {in: query, name: view_id, required: true, schema: {type: string, format: uuid}}
+    ViewPath: {in: path, name: view, required: true, schema: {type: string, format: uuid}}
+  schemas:
+    Page:
+      type: object
+      required: [items, stale, partial, has_more, next_cursor, retry_cursor, updates_cursor, observed_at, source]
+      properties:
+        items: {type: array, items: {type: object}}
+        stale: {type: boolean}
+        partial: {type: boolean}
+        has_more: {type: [boolean, 'null']}
+        next_cursor: {type: [string, 'null']}
+        retry_cursor: {type: [string, 'null']}
+        updates_cursor: {type: string}
+        observed_at: {type: integer}
+        source: {type: string}
+        refresh: {type: string, enum: [queued, pending, completed, unchanged, saturated, stopped]}
+        connection: {type: string}
+        local_exhausted: {type: boolean}
+        fallback_reason: {type: [string, 'null'], enum: [null, load_failed, read.deadline, read.unavailable, read.changed]}
+        missing: {type: array, items: {type: string}, description: Reads by ids only; requested ids that were not found}
+        unread:
+          type: object
+          description: Chat pages only. Unread counters of the requested list; muted chats are not counted.
+          properties:
+            chats: {type: integer}
+            messages: {type: integer}
+    ConnectionStatus:
+      type: object
+      required: [connection, proxy]
+      properties:
+        connection: {type: string, enum: [waiting_for_network, connecting_to_proxy, connecting, updating, ready, unknown]}
+        proxy: {type: boolean, description: The account connects through its own proxy or an active global profile other than direct}
+    Chat:
+      type: object
+      properties:
+        id: {type: string}
+        type: {type: string}
+        title: {type: string}
+        is_saved_messages: {type: boolean, description: The private chat of the account with itself}
+        is_forum: {type: boolean}
+        is_marked_unread: {type: boolean}
+        unread_count: {type: integer}
+        unread_mention_count: {type: integer}
+        unread_reaction_count: {type: integer}
+        notifications: {type: object, properties: {use_default_mute_for: {type: boolean}, mute_for: {type: integer}}}
+        last_read_inbox_message_id: {type: string}
+        last_read_outbox_message_id: {type: string}
+        positions: {type: object}
+        last_message: {type: [object, 'null']}
+        can_send:
+          type: object
+          properties:
+            text: {type: [boolean, 'null'], description: null while membership or permissions are not known yet}
+            reason: {type: [string, 'null'], enum: [null, read_only, restricted, not_member, banned, secret_chat, user_deleted]}
+    UpdateEvent:
+      type: object
+      required: [sequence, type]
+      properties:
+        sequence: {type: integer}
+        type: {type: string, enum: [chat_changed, message_changed, message_deleted, send_changed, connection_changed, unread_changed, media_changed]}
+        list: {type: string, enum: [main, archive], description: Present on unread_changed; one event per list, coalesced}
+        index: {type: integer, description: Present on media_changed; the album item}
+        state: {type: string, description: 'On media_changed ready or failed; on send_changed the operation state'}
+        temporary_message_id: {type: string, description: Present on send_changed; the id of the pending message the send replaced}
+        connection: {type: string, description: Present on connection_changed}
+        operation_id: {type: string, description: Present on send_changed, which carries the SendOperation fields and reaches only the token that made the send}
+        chat_id: {type: string}
+        message_id: {type: string}
+        field:
+          type: string
+          description: Present on chat_changed; unknown values must be treated as a generic change.
+          enum: [new, title, position, last_message, draft, read_inbox, read_outbox, unread_mark, unread_mention, unread_reaction, notifications]
+    SendOperation:
+      type: object
+      required: [state, chat_id, retryable, reply_dropped]
+      properties:
+        id: {type: string, format: uuid}
+        state: {type: string, enum: [pending, sent, failed, unknown]}
+        chat_id: {type: string}
+        reply_to_message_id: {type: [string, 'null']}
+        message_id: {type: [string, 'null']}
+        error: {type: [object, 'null'], properties: {code: {type: string, enum: [message.send_forbidden, message.reply_unavailable, message.text_too_long, message.send_rate_limited, message.send_failed, operation.outcome_unknown]}, retry_after: {type: [integer, 'null']}}}
+        retryable: {type: boolean}
+        reply_dropped: {type: boolean, description: The replied message was gone and the text was sent without the reply}
+    ForwardOrigin:
+      type: [object, 'null']
+      description: The original author of a forwarded or imported message
+      properties:
+        type: {type: string, enum: [user, chat, hidden]}
+        id: {type: string}
+        name: {type: [string, 'null']}
+        fallback: {type: string}
+        signature: {type: string, description: Author signature of a channel post}
+    MessageContent:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [text, photo, video, voice_note, video_note, sticker, document, audio, animation, location, venue, contact, poll, dice, call, game, story, expired, paid_media, service, unsupported]}
+        text: {type: string, description: Message text, media caption, venue address, poll question or custom service text; omitted when empty}
+        fallback_key: {type: string, description: message.<kind>; absent for text}
+        duration: {type: integer, description: Seconds for voice, video, video notes, audio and calls}
+        emoji: {type: string}
+        title: {type: string, description: File name, audio title, venue, contact, game, new chat or topic title}
+        action: {type: string, enum: [members_added, member_joined, member_left, title_changed, photo_changed, chat_created, pinned, screenshot, contact_joined, video_chat, auto_delete, upgraded, topic_created, custom]}
+        media: {$ref: '#/components/schemas/MessageMedia'}
+    MessageMedia:
+      type: object
+      description: Present when the message has an image the watch can show (a photo, a video frame, a link preview picture or carousel, purchased paid media), or one Telegram restricts
+      properties:
+        type: {type: string, enum: [photo, thumbnail], description: A photo, or the still frame of a video, GIF, video message or file}
+        width: {type: integer}
+        height: {type: integer}
+        has_spoiler: {type: boolean}
+        album_id: {type: [string, 'null'], description: Shared by the messages of one album}
+        restriction: {type: [string, 'null'], enum: [self_destruct, paid, expired, null]}
+        count: {type: integer, minimum: 1, maximum: 10, description: Items inside this one message, such as a link preview carousel or paid media; albums of several messages use album_id instead}
+    MediaRendition:
+      type: object
+      required: [state, index, count, item_message_id, has_spoiler]
+      properties:
+        state: {type: string, enum: [ready, downloading, preparing, spoiler, restricted, unsupported, unavailable, none]}
+        retry_after: {type: [integer, 'null'], description: Seconds before asking again while downloading or preparing}
+        index: {type: integer}
+        count: {type: integer, minimum: 1, maximum: 10}
+        item_message_id: {type: string}
+        has_spoiler: {type: boolean}
+        variant: {type: string, description: Rendition key of this item for this screen; pass it back as known_variant}
+        unchanged: {type: boolean, description: The known_variant is current; no rendition is sent}
+        rendition:
+          type: object
+          properties:
+            tag: {type: integer, description: Identifies this exact image; equal tags mean equal bytes}
+            width: {type: integer}
+            height: {type: integer}
+            shape: {type: string, enum: [rect, round]}
+            format: {type: string, enum: [p4, p2, p1]}
+            crc32: {type: integer, description: CRC-32 of the unpacked rows}
+            bytes_base64: {type: string, description: TBI1 stream}
+  responses:
+    SafeError:
+      description: Safe machine-readable error envelope; 429 and 503 responses carry Retry-After
+      headers: {Retry-After: {schema: {type: integer}, description: Seconds before retrying}}
+      content: {application/json: {schema: {type: object, properties: {error: {type: object, properties: {code: {type: string}}}, request_id: {type: string}}}}}

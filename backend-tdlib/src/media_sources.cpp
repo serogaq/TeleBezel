@@ -12,6 +12,7 @@ constexpr std::int32_t album_window = 9;
 constexpr std::int32_t download_priority = 24;
 constexpr auto media_abandoned = std::chrono::seconds(30);
 constexpr auto media_call = std::chrono::seconds(2);
+constexpr std::size_t demands_retained = 64;
 
 nlohmann::json media_state(nlohmann::json result, const char *state, std::int64_t retry_after = 0) {
   result["state"] = state;
@@ -34,6 +35,18 @@ std::vector<const td_api::message *> album_members(const td_api::message &anchor
   if (members.size() > album_limit)
     members.resize(album_limit);
   return members;
+}
+void remember_demand(Account &account, std::int32_t file_id, const MediaDemand &demand) {
+  auto &demands = account.media_demands[file_id];
+  if (std::find(demands.begin(), demands.end(), demand) != demands.end())
+    return;
+  if (demands.empty())
+    account.media_demand_order.push_back(file_id);
+  demands.push_back(demand);
+  while (account.media_demand_order.size() > demands_retained) {
+    account.media_demands.erase(account.media_demand_order.front());
+    account.media_demand_order.pop_front();
+  }
 }
 } // namespace
 
@@ -275,9 +288,14 @@ nlohmann::json ReadModelService::media(const std::string &uuid, std::int64_t cha
       release_media(key, false, 0);
     }
   }
-  if (!completed)
-    return std::string(waiting) == "unavailable" ? media_state(std::move(result), "unavailable")
-                                                 : media_state(std::move(result), waiting, wait);
+  if (!completed) {
+    if (std::string(waiting) == "unavailable")
+      return media_state(std::move(result), "unavailable");
+    std::lock_guard lock(context_.mutex_);
+    if (auto *const account = fenced_account(uuid, fence))
+      remember_demand(*account, file_id, {chat_id, message_id, index});
+    return media_state(std::move(result), waiting, wait);
+  }
   result = media_state(std::move(result), "ready");
   if (!bytes)
     return result;

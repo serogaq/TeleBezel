@@ -15,6 +15,8 @@ interface AccessTokenRepository
 
     public function touch(AccessTokenData $token): void;
 
+    public function active(string $id): bool;
+
     public function issue(string $instanceId, TokenType $type, string $name, string $hash, string $prefix, TokenClaims $claims, ?CarbonImmutable $expiresAt = null, ?int $idleTimeoutSeconds = null): string;
 
     public function lockInstance(string $instanceId): void;

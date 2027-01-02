@@ -13,4 +13,14 @@ final class MediaCacheKeys
     {
         return hash('sha256', implode("\x1f", [$accountId, $storageGeneration, $authorizationGeneration, $runtimeEpoch, $messageId, $uniqueId, $spec, $pipeline]));
     }
+
+    public static function render(string $rendition): string
+    {
+        return 'media-render:'.$rendition;
+    }
+
+    public static function slot(): string
+    {
+        return 'media-slot';
+    }
 }
