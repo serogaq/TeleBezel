@@ -136,9 +136,11 @@ function create(options) {
         VIEW: value.view, MESSAGE_ID: value.message || '', MEDIA_INDEX: value.index || 0,
         SYNC_FLAGS: value.flags === undefined ? protocol.sync_flag.focus : value.flags});
     },
-    ack: function(outcome, batch) {
+    ack: function(outcome, batch, viewLength) {
       var target = batch || stack.lastBatch();
-      sync.applied({INSTANCE: link.instance(), BATCH_SEQ: target.seq, OUTCOME: outcome === undefined ? protocol.outcome.applied : outcome, VIEW_LENGTH: 0});
+      var payload = {INSTANCE: link.instance(), BATCH_SEQ: target.seq, OUTCOME: outcome === undefined ? protocol.outcome.applied : outcome};
+      if (viewLength !== undefined) { payload.VIEW_LENGTH = viewLength; }
+      sync.applied(payload);
     }
   };
   return stack;

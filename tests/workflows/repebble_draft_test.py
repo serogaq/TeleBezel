@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import io
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,11 +38,23 @@ class DraftUploadTest(unittest.TestCase):
             module.guard_upload('https://unknown.example/api/dashboard/apps',
                 {'visible': 'true', 'isPublished': 'true'}, self.files, self.digest)
 
+    def test_presigned_pbw_upload_is_blocked(self):
+        with self.assertRaisesRegex(RuntimeError, 'Presigned PBW upload'):
+            module.guard_upload('https://appstore-api.repebble.com/api/dashboard/apps',
+                {'visible': 'true', 'isPublished': 'true', 'pbwKey': 'k', 'pbwName': 'app.pbw'},
+                [], self.digest)
+        with tempfile.TemporaryDirectory() as directory:
+            pbw_path = Path(directory) / 'app.pbw'
+            pbw_path.write_bytes(self.pbw)
+            self.assertIsNone(module.guard_stage_large_pbw(pbw_path, len(self.pbw)))
+            with self.assertRaisesRegex(RuntimeError, 'Presigned PBW upload'):
+                module.guard_stage_large_pbw(pbw_path, len(self.pbw) - 1)
+
     def test_unknown_tool_version_and_source_fail_before_http_write(self):
         with self.assertRaisesRegex(RuntimeError, 'Unknown'):
-            module.guard_publisher_source('5.0.41', script)
+            module.guard_publisher_source('5.5.2', script)
         with self.assertRaisesRegex(RuntimeError, 'Unknown'):
-            module.guard_publisher_source('5.0.40', script)
+            module.guard_publisher_source('5.5.1', script)
 
 if __name__ == '__main__':
     unittest.main()

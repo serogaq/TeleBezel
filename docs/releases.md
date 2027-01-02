@@ -1,7 +1,7 @@
 # Releases
 
-Components release independently with `x.y.z-app`, `x.y.z-api`, and
-`x.y.z-tdlib`. A tag must match the component version/changelog, belong to
+Components release independently with `x.y.z-app`, `x.y.z-api`,
+`x.y.z-tdlib`, and `x.y.z-media`. A tag must match the component version/changelog, belong to
 `main`, and be greater than the previous component tag.
 
 Changelogs follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
@@ -13,6 +13,7 @@ Stage 1 sets `backend-api` and `backend-tdlib` to 0.2.0 while leaving the watch
 application version unchanged.
 Stage 2 independently sets the app, API and adapter to `0.2.0`; each component is tagged only when its own artifact and acceptance gates are ready.
 Stage 3 sets the app, API and adapter to `0.3.0` under the same rule.
+Stage 5 introduces `backend-media` with its own independent `x.y.z-media` release tag; Stages 4–6 continue independent per-component versioning under the same release gates.
 The exact commit must first have a successful full-suite `CI` push run on main;
 selective PR success is not a release preflight. Existing GitHub releases and
 existing backend version image tags make reruns fail closed.

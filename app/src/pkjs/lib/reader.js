@@ -89,12 +89,12 @@ function create(options) {
     if (slot.timer) { clearTimer(slot.timer); }
   }
 
-  function begin(slotName, sequence) {
+  function begin(slotName, sequence, account) {
     if (slotName && slots[slotName]) {
       stop(slots[slotName]);
       options.transport.cancel(slots[slotName].sequence);
     }
-    var slot = {sequence: sequence, token: link.token(), started: now(), handle: null, timer: null, cancelled: false};
+    var slot = {sequence: sequence, token: link.token(), started: now(), handle: null, timer: null, cancelled: false, account: account || null};
     if (slotName) { slots[slotName] = slot; }
     return slot;
   }
@@ -221,7 +221,7 @@ function create(options) {
     if (!value) { return; }
     if (sync) { sync.limits({chatsText: bounds.text, chatsPage: bounds.page}); }
     var mark = sync ? sync.mark() : 0;
-    var slot = begin('chats', sequence);
+    var slot = begin('chats', sequence, account);
     call('chats', slot, function(callback) {
       return options.api.chats(value, account, {list: list, limit: bounds.page, cursor: cursor}, callback);
     }, function(result) {
@@ -237,7 +237,7 @@ function create(options) {
       var summary = records.summary(data, sync ? sync.proxy(account) : false);
       var items = records.chats(Array.isArray(data.items) ? data.items : [], list, bounds.text);
       items.forEach(function(item) { rememberTitle(account, item.id, item.title); });
-      if (sync) { sync.pulledChats(account, list, items, summary, cursor && op === ops.next ? ops.next : ops.first, mark); }
+      if (sync) { sync.pulledChats(account, list, items, summary, cursor && (op === ops.next || op === ops.retry) ? ops.next : ops.first, mark); }
       respond(sequence, protocol.result.ok, [summary].concat(items.map(function(item) { return item.bytes; })), records.pageFlags(data));
     });
   }
@@ -269,7 +269,7 @@ function create(options) {
     if (!value) { return; }
     if (sync) { sync.limits({historyText: bounds.text, historyPage: bounds.page}); }
     var mark = sync ? sync.mark() : 0;
-    var slot = begin('history', sequence);
+    var slot = begin('history', sequence, account);
     call('history', slot, function(callback) { return options.api.history(value, account, chat, params, callback); }, function(result) {
       finish('history', slot);
       if (!result.ok) {
@@ -301,7 +301,7 @@ function create(options) {
       respond(sequence, protocol.result.ok, parts.map(codec.text), encoded.truncated ? protocol.flag.truncated : 0);
     }
     var cached = texts[account + '|' + chat + '|' + id];
-    var slot = begin('message', sequence);
+    var slot = begin('message', sequence, account);
     if (cached) { finish('message', slot); send(cached); return; }
     var value = settingsOrFail(sequence);
     if (!value) { finish('message', slot); return; }
@@ -353,13 +353,13 @@ function create(options) {
       spec.reveal ? 1 : 0].join('|');
     if (mediaStream && mediaStream !== sequence) { options.transport.cancel(mediaStream); }
     mediaStream = sequence;
-    var slot = begin('media', sequence);
+    var slot = begin('media', sequence, account);
     var cached = mediaCache.get(key);
     var params = {index: index, width: spec.width, height: spec.height, shape: spec.shape, budget: spec.budget, formats: spec.formats,
       reveal: spec.reveal ? 1 : 0};
     if (cached && cached.variant) { params.known_variant = cached.variant; }
-    function shown(variant) {
-      if (sync) { sync.pulledMedia({account: account, chat: chat, message: id, index: index, spec: spec, variant: variant}); }
+    function shown(variant, itemId) {
+      if (sync) { sync.pulledMedia({account: account, chat: chat, message: id, item: itemId || '', index: index, spec: spec, variant: variant}); }
     }
     function request() {
       call('media', slot, function(callback) { return options.api.media(value, account, chat, id, params, callback); }, function(result) {
@@ -371,7 +371,7 @@ function create(options) {
         var data = result.data;
         if (data.unchanged === true && cached && data.variant === cached.variant) {
           finish('media', slot);
-          shown(cached.variant);
+          shown(cached.variant, cached.info.item);
           sendMedia(sequence, cached.info, cached.bytes, offset && cached.info.tag === tag && offset < cached.bytes.length ? offset : 0);
           return;
         }
@@ -402,7 +402,7 @@ function create(options) {
         info.total = bytes.length;
         var variant = typeof data.variant === 'string' ? data.variant : null;
         mediaCache.put({key: key, info: info, bytes: bytes, variant: variant});
-        shown(variant);
+        shown(variant, info.item);
         sendMedia(sequence, info, bytes, offset && info.tag === tag && cached && cached.variant === variant && offset < bytes.length ? offset : 0);
       });
     }
@@ -481,9 +481,19 @@ function create(options) {
   }
 
   function forgetAccount(account) {
+    Object.keys(slots).forEach(function(name) {
+      if (slots[name].account === account) {
+        stop(slots[name]);
+        options.transport.cancel(slots[name].sequence);
+        if (mediaStream === slots[name].sequence) { mediaStream = 0; }
+        delete slots[name];
+      }
+    });
     Object.keys(chatCursors).forEach(function(key) { if (key.indexOf(account + '|') === 0) { delete chatCursors[key]; } });
     Object.keys(texts).forEach(function(key) { if (key.indexOf(account + '|') === 0) { delete texts[key]; } });
     textOrder = textOrder.filter(function(key) { return key.indexOf(account + '|') !== 0; });
+    Object.keys(titles).forEach(function(key) { if (key.indexOf(account + '|') === 0) { delete titles[key]; } });
+    titleOrder = titleOrder.filter(function(key) { return key.indexOf(account + '|') !== 0; });
     var value = options.settings.load(options.storage);
     mediaCache.forget(composeFactory.fingerprint(value) + '|' + account + '|');
     compose.forgetAccount(account);

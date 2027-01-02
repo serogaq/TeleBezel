@@ -71,6 +71,7 @@ function create(options) {
   var entries = [];
   var trackers = {};
   var loaded = false;
+  var lastDraftId = 0;
 
   function log(line) { if (options.log) { options.log('TeleBezel ' + line); } }
 
@@ -103,7 +104,7 @@ function create(options) {
     return {draftId: entry.draftId, attempt: entry.attempt, key: entry.key, operationId: entry.operationId || null, temporaryId: entry.temporaryId || null,
       state: entry.state, error: entry.error || null, retryAfter: entry.retryAfter || 0, retryable: Boolean(entry.retryable),
       replyDropped: Boolean(entry.replyDropped), messageId: entry.messageId || null, account: entry.account, chat: entry.chat, reply: entry.reply || '',
-      title: entry.receipt ? '' : entry.title || '', text: entry.receipt ? '' : entry.text, created: entry.created, tracked: entry.tracked || entry.created,
+      title: '', text: entry.receipt ? '' : entry.text, created: entry.created, tracked: entry.tracked || entry.created,
       fingerprint: entry.fingerprint, delivered: entry.delivered || null, receipt: Boolean(entry.receipt)};
   }
 
@@ -152,7 +153,9 @@ function create(options) {
 
   function nextDraftId() {
     var counter = read(COUNTER_KEY);
-    var value = (typeof counter === 'number' && counter > 0 && counter < 0xFFFFFFF0 ? counter : 0) + 1;
+    var base = typeof counter === 'number' && counter > 0 && counter < 0xFFFFFFF0 ? counter : 0;
+    var value = Math.max(base, lastDraftId) + 1;
+    lastDraftId = value;
     write(COUNTER_KEY, value);
     return value;
   }
@@ -210,7 +213,7 @@ function create(options) {
       account: entry.account,
       chat: entry.chat,
       message: entry.messageId || '',
-      title: entry.title || '',
+      title: entry.title || (options.title ? options.title(entry.account, entry.chat) : ''),
       preview: entry.text.length > PREVIEW_CHARS ? entry.text.slice(0, PREVIEW_CHARS) : entry.text
     }, restored);
   }
@@ -287,6 +290,7 @@ function create(options) {
     var token = link.token();
     var started = now();
     var attempt = 0;
+    var ambiguous = false;
     function post() {
       if (!link.live(token)) { return; }
       ++attempt;
@@ -300,10 +304,17 @@ function create(options) {
           return;
         }
         if (lost(result)) {
+          ambiguous = true;
           if (attempt < POST_ATTEMPTS && now() - started < POST_WINDOW_MS) {
             setTimer(post, 1000 * attempt);
             return;
           }
+          entry.state = 'unknown';
+          entry.error = 'operation.outcome_unknown';
+          done(null);
+          return;
+        }
+        if (ambiguous) {
           entry.state = 'unknown';
           entry.error = 'operation.outcome_unknown';
           done(null);
@@ -346,7 +357,20 @@ function create(options) {
       tracker.timer = null;
       if (!link.live(token) || trackers[account] !== tracker) { return; }
       options.poll(account, function() {
-        if (link.live(token) && trackers[account] === tracker) { track(account); }
+        if (!link.live(token) || trackers[account] !== tracker) { return; }
+        var value = currentSettings();
+        if (value) {
+          entries.filter(function(entry) {
+            return entry.account === account && !entry.receipt && (!entry.operationId || entry.state === 'unknown') && !entry.checking;
+          }).forEach(function(entry) {
+            entry.checking = true;
+            check(value, entry, function(stateChanged) {
+              entry.checking = false;
+              if (stateChanged) { deliver(entry, false); }
+            });
+          });
+        }
+        track(account);
       });
     }, delay);
   }
@@ -473,7 +497,7 @@ function create(options) {
       tooLong: textValue.length > MAX_TEXT_UNITS, attempts: {}};
     drafts[id] = created;
     if (value) {
-      write(DRAFT_KEY, {id: id, account: created.account, chat: created.chat, reply: created.reply, title: created.title, text: created.text,
+      write(DRAFT_KEY, {id: id, account: created.account, chat: created.chat, reply: created.reply, title: '', text: created.text,
         created: now(), fingerprint: fingerprint(value)});
     }
     var limit = Math.max(16, Math.min(8192, Number.isInteger(payload.TEXT_LIMIT) ? payload.TEXT_LIMIT : 1024));

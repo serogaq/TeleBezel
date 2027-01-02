@@ -69,9 +69,8 @@ bash "$root/tests/emulator/lang_pack.sh" "$platform"
 TB_ADDRESS="$address" TB_SSL="$ssl" TB_TOKEN="$token" "$python" - "$platform" "$sdk" <<'PY'
 import dbm.dumb, json, os, sys
 platform, sdk = sys.argv[1:3]
-directory = os.path.expanduser(f"~/Library/Application Support/Pebble SDK/{sdk}/{platform}/localstorage")
-if not os.path.isdir(os.path.dirname(directory)):
-    directory = os.path.expanduser(f"~/.pebble-sdk/{sdk}/{platform}/localstorage")
+base = os.path.expanduser("~/Library/Application Support/Pebble SDK") if sys.platform == "darwin" else os.path.expanduser("~/.pebble-sdk")
+directory = os.path.join(base, sdk, platform, "localstorage")
 os.makedirs(directory, exist_ok=True)
 store = dbm.dumb.open(os.path.join(directory, "b91f715e-af74-4a90-9df4-fda0fbcd9762"), "c")
 try:

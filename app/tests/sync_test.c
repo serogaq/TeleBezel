@@ -167,6 +167,14 @@ int main(void) {
   assert(s_spy.outcome == TB_OUTCOME_REJECTED);
   deliver(&layer, fake_last_sequence(&fake), TB_RESULT_OK, 0, &fresh, 0, 1);
 
+  header(&batch, 7, TB_VIEW_CHATS, TB_LIST_MAIN, "");
+  chat_record(&batch, "1", "Mutated", "should not commit");
+  chat_at(&batch, 99);
+  chat_record(&batch, "2", "Out of range", "");
+  tb_sync_batch(&sync, 19, batch.data, batch.length);
+  assert(s_spy.outcome == TB_OUTCOME_REJECTED && strcmp(chats.items[0].title, "One") == 0);
+  deliver(&layer, fake_last_sequence(&fake), TB_RESULT_OK, 0, &fresh, 0, 1);
+
   tb_history_open(&history, ACCOUNT, CHAT, 1, false);
   Buf messages = {0};
   message_record(&messages, "13", "Thirteen");

@@ -60,9 +60,9 @@ would pin Octane workers and adapter read slots. Stage 6 adds no environment
 variables. Its fixed limits are part of the code: 120 `/updates` requests per
 minute per token (rate limiter `updates`), a 2 s Laravel → adapter timeout for
 updates, a 12 s deadline and one media slot per API instance for image
-requests, 4 Mpx sources in backend-media and 35 s read, write and upstream
-response-header timeouts in both Caddyfiles. A reverse proxy in front of
-TeleBezel should allow at least 35 s too.
+requests, 4 Mpx sources in backend-media, 35 s read and upstream transport
+write/response-header timeouts, and a 40 s server write timeout in both
+Caddyfiles. A reverse proxy in front of TeleBezel should allow at least 40 s too.
 
 `make secrets-init` creates the database master key once and never replaces an
 existing file. Per-account TDLib database keys are derived with HKDF-SHA-256,

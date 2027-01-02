@@ -131,6 +131,7 @@ static void step(TbMediaWindow *view, int delta) {
 
 static void activate(TbMediaWindow *view) {
   if (view->media->phase == TB_MEDIA_SPOILER) { tb_media_reveal(view->media); }
+  else if (view->media->phase == TB_MEDIA_CHANGED) { tb_media_load(view->media); }
 }
 
 static void open_menu(TbMediaWindow *view) {

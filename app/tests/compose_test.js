@@ -257,4 +257,21 @@ switching.reader.compose.reset(settings.load(switching.storage), true);
 assert.strictEqual(switching.memory['telebezel-sends'], undefined, 'another server forgets pending sends');
 assert.strictEqual(switching.memory['telebezel-draft'], undefined, 'another server forgets the prepared draft');
 
+var rateAfterLost = harness();
+rateAfterLost.hello(0, 0);
+var rateDraft = draftFrom(rateAfterLost, 'Ambiguous then 429').records[0].id;
+assert.strictEqual(JSON.parse(rateAfterLost.memory['telebezel-draft']).title, '', 'chat titles are not persisted in localStorage');
+var rateSend = rateAfterLost.request({REQUEST_KIND: R.send, ACCOUNT_ID: ACCOUNT, ENTITY_ID: CHAT, DRAFT_ID: rateDraft, ATTEMPT: 0});
+primed(rateAfterLost);
+rateAfterLost.reply('sendMessage', failure(504, 'response.invalid'));
+rateAfterLost.advance(1000);
+rateAfterLost.reply('sendMessage', failure(429, 'message.send_rate_limited', 15));
+var rateState = rateAfterLost.response(rateSend).records[0];
+assert.strictEqual(rateState.state, protocol.send_state.unknown, 'a 429 after a lost response stays unknown and never offers retry as failed');
+rateAfterLost.advance(2000);
+rateAfterLost.reply('updates', ok({events: [], cursor: 'c1', has_more: false, status: {connection: 'ready', proxy: false}}));
+assert.strictEqual(rateAfterLost.named('lookupSend').length, 1, 'periodic tracking resolves an unknown send by key without resync');
+rateAfterLost.reply('lookupSend', operation('sent', {id: 'op-lost', message_id: '902'}));
+assert.strictEqual(rateAfterLost.pushed().filter(function(item) { return item.type === 'send_state' && item.state === protocol.send_state.sent; }).length, 1);
+
 process.stdout.write('PKJS compose tests passed\n');

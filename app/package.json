@@ -38,6 +38,10 @@
     "capabilities": [
       "configurable"
     ],
+    "usesPermissions": [
+      "Internet",
+      "LocalNetwork"
+    ],
     "watchapp": {
       "watchface": false
     },

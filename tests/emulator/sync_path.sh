@@ -8,7 +8,6 @@ sdk="${PEBBLE_SDK_VERSION:?PEBBLE_SDK_VERSION is required}"
 pbw="$root/app/build/app.pbw"
 out="$root/app/build/emulator/$platform/sync"
 python=$(head -1 "$(command -v pebble)" | sed 's/^#!//')
-export PYTHONPATH="$root/tests/emulator/pypkjs${PYTHONPATH:+:$PYTHONPATH}"
 test -f "$pbw" || { echo "Build the app first: make app-emulator-check builds it with TB_DIAG=1" >&2; exit 1; }
 rm -rf "$out"
 mkdir -p "$out"
@@ -29,9 +28,8 @@ bash "$root/tests/emulator/lang_pack.sh" "$platform"
 "$python" - "$platform" "$sdk" "$port" <<'PY'
 import dbm.dumb, json, os, sys
 platform, sdk, port = sys.argv[1:4]
-directory = os.path.expanduser(f"~/Library/Application Support/Pebble SDK/{sdk}/{platform}/localstorage")
-if not os.path.isdir(os.path.dirname(directory)):
-    directory = os.path.expanduser(f"~/.pebble-sdk/{sdk}/{platform}/localstorage")
+base = os.path.expanduser("~/Library/Application Support/Pebble SDK") if sys.platform == "darwin" else os.path.expanduser("~/.pebble-sdk")
+directory = os.path.join(base, sdk, platform, "localstorage")
 os.makedirs(directory, exist_ok=True)
 store = dbm.dumb.open(os.path.join(directory, "b91f715e-af74-4a90-9df4-fda0fbcd9762"), "c")
 store["telebezel.settings.v1"] = json.dumps({"address": f"127.0.0.1:{port}", "ssl": False, "token": "tb_" + "e" * 43,
@@ -74,7 +72,10 @@ press back; press back; sleep 2
 press up; press select; sleep 4
 mock "{\"action\":\"photo\",\"chat\":\"$family\",\"id\":\"69\"}"
 shot 10-reader-photo-changed 6
-press select; shot 11-viewer-changed 5
+press select; sleep 5
+mock "{\"action\":\"photo\",\"chat\":\"$family\",\"id\":\"69\"}"
+shot 11-viewer-changed 6
+press select; shot 11b-viewer-reloaded 5
 press back; press back; sleep 2
 press down 4; sleep 2
 control bluetooth no; sleep 3
@@ -92,4 +93,5 @@ wait "$logs" 2>/dev/null || true
 logs=""
 grep -q "/updates" "$out/mock.log" || { echo "PKJS never polled updates" >&2; exit 1; }
 grep -q "messages" "$out/mock.log" || { echo "PKJS never read changed messages" >&2; exit 1; }
+! cmp -s "$out/11-viewer-changed.png" "$out/11b-viewer-reloaded.png" || { echo "viewer did not reload changed photo" >&2; exit 1; }
 echo "sync path screenshots in $out"

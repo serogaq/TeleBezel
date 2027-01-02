@@ -58,9 +58,10 @@ quiet: only send results notify.
 
 ### Watch memory model
 
-The static image of a Pebble app (`.text + .data + .bss`) is limited to 64 KiB
-by a 16-bit loader field on every platform; emery and gabbro still offer about
-128 KB of app RAM, so the heap is the place for state. The app keeps one heap
+Pebble SDK 4.44 widens the loader's `virtual_size` header field for the static
+image (`.text + .data + .bss`) to 24 bits (lifting the old 64 KiB `uint16`
+limit), but emery and gabbro still share about 128 KB of app RAM between the
+static image and the heap, so the heap remains the place for state. The app keeps one heap
 `TbApp` with all controllers and windows, loads its localized strings from a raw
 resource into one heap block, allocates draw-time buffers per frame or from a
 shared scratch block, and frees window texts with their windows. The release

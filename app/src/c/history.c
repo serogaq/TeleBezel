@@ -536,6 +536,18 @@ void tb_history_close(TbHistory *history) {
   history->ports.cancel(history->ports.context);
 }
 
+void tb_history_clear(TbHistory *history) {
+  tb_history_close(history);
+  clear_items(history);
+  history->account[0] = '\0';
+  history->chat[0] = '\0';
+  history->loaded = false;
+  history->truncated = false;
+  history->error = TB_ERROR_NONE;
+  history->top_error = TB_ERROR_NONE;
+  history->refresh_error = TB_ERROR_NONE;
+}
+
 int tb_history_find(const TbHistory *history, const char *id) {
   for (int index = 0; index < history->count; ++index) {
     if (strcmp(history->items[index].id, id) == 0) { return index; }

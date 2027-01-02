@@ -17,9 +17,11 @@ pebble install --phone <ip>           # install to a paired phone
 ```
 
 From the repository root, `make app-emulator-check PLATFORM=emery` (or
-`gabbro`) builds the app with `TB_DIAG=1`, walks the read path and the send path
+`gabbro`) builds the app with `TB_DIAG=1`, walks the read path, the send path
 (quick reply, reply, a late result, dictation cancelled, a refused send, pull in
-history) in QEMU against `tests/e2e/mock_api.js` and saves screenshots under
+history), the media path (photo, album, spoiler, carousel), and the sync path
+(live list/history/reader/media updates and reconnects) in QEMU against
+`tests/e2e/mock_api.js` and saves screenshots under
 `build/emulator/<platform>/`. It then writes `diag-summary.json` and fails on a
 stack overflow or app fault, on free heap below the floor, or on stack depth
 above the baseline in `tests/emulator/diag-baseline.json`. Run `make app-build`
@@ -144,9 +146,11 @@ sizes and text budgets live at the top of `src/c/main.c`.
 
 ## Memory rules
 
-The loader stores the static footprint (`.text + .data + .bss`) in a 16-bit
-field, so it can never exceed 64 KiB on any platform, even though emery and
-gabbro have 128 KB of app RAM. The heap is plentiful, the static image is not.
+Pebble SDK 4.44 widens `PebbleProcessInfo.virtual_size` (`.text + .data + .bss`)
+to 24 bits, lifting the old 64 KiB `uint16` header limit, but emery and gabbro
+still share 128 KB of app RAM between the static image and the heap. Keeping the
+static footprint under the 58 KiB budget preserves gabbro's 16 KiB heap floor
+for images and screen state, so the heap remains the place for long-lived data.
 
 - Long-lived state lives on the heap. `main.c` allocates one `TbApp` with every
   controller and window; controllers allocate their own buffers at init. Static

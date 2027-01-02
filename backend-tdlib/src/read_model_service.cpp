@@ -331,6 +331,7 @@ nlohmann::json ReadModelService::updates(const std::string &uuid, const std::str
     return {{"items", items},
             {"cursor", cursors_.encode(account, last)},
             {"has_more", last < account.event_sequence},
+            {"authorization_generation", account.authorization_generation},
             {"connection", account.connection_state}};
   }
 }

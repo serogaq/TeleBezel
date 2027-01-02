@@ -58,9 +58,10 @@ the page explains why the choice is missing.
 
 The page also offers "Show archive" (on by default), "Unread counter"
 (`chats` or `messages`) and "Photos" (`auto`: load when a message opens, the
-default; `manual`: only when the user asks). Both are stored on the phone next to the address and
-reach the watch in the `prefs` record; changing them sends `refresh` to the
-watch like any other save. With the archive hidden the watch shows no archive
+default; `manual`: only when the user asks). They are stored on the phone next to the address and
+reach the watch in the `prefs` record; preference-only saves send a `prefs`
+batch without `refresh` (whereas changing the server, token, or account
+namespace sends `refresh`). With the archive hidden the watch shows no archive
 row and a server-side `chat_list=archive` preference opens the main list.
 
 ### Requests
@@ -123,7 +124,7 @@ endian):
   unread chats (`u32`) and unread messages (`u32`) of the requested list,
   counting only chats with sound on.
 - `status`: connection and proxy, as in `summary`, flags (`stale`) and the
-  result code of the last failed poll (`u16`, 0 when it succeeded).
+  result code of the last failed poll (`u8`, 0 when it succeeded; 4-byte body).
 - `chat`: id, title, type, flags (`muted`, `pinned`, `marked_unread`, `mention`,
   `preview_outgoing`, `saved`), unread count, last message date, preview kind,
   action, duration, sender, extra and text. `saved` marks the account's own
@@ -346,8 +347,8 @@ appears as a notification card.
 - `GET /v1/telegram/accounts/{uuid}/chats/{chatId}/messages/{messageId}/media`:
   a message image prepared for a watch, see "Stage 5 media".
 - `GET /v1/telegram/accounts/{uuid}/updates?types=chat,message,send,connection,unread,media`:
-  journal events of the chosen groups (all by default), `cursor`, `has_more` and
-  `status`. `send_changed` events reach only the token that made the send. See
+  journal events of the chosen groups (all by default), `cursor`, `has_more`,
+  `status`, and `authorization_generation`. `send_changed` events reach only the token that made the send. See
   "Stage 6 sync".
 
 ### Tokens and permissions
@@ -647,8 +648,9 @@ ids; more, or a resync, mark the whole view. It then reads what changed: a chat
 list window (first 50 chats), or `GET .../messages?ids=` (up to 20 ids, answered
 with `items` and `missing`) for messages, or the newest page for a whole chat.
 Reads for one view are at least 3 s apart and at most 30 per minute in total.
-Views that are not on screen are not read; their dirty marks are dropped when
-the watch leaves them, and the next open reads them fresh.
+A hidden chat list keeps its shadow and dirty marks so returning to it patches
+in place; other views that are not on screen are not read and drop their dirty
+marks when left so the next open reads them fresh.
 
 ### Shadows, diffs and batches
 
@@ -669,8 +671,9 @@ A batch is one `RESPONSE_KIND=batch` message with `REQUEST_SEQ` = batch sequence
   index.
 
 Other records (`account`, `prefs`, `status`, `summary`, `chat`, `message`,
-`send_state`) keep their usual bodies. A batch fits one AppMessage; a larger
-change is split into several batches, each applied whole.
+`send_state`) keep their usual bodies. A batch fits one AppMessage; an oversized
+chat or history diff emits `invalidate(reload)` rather than splitting across
+multiple batches.
 
 The watch checks the batch against what it shows (`present`): another
 instance, account, chat or list is `skipped`; a screen that is still loading or
@@ -710,7 +713,7 @@ and rejected ones drop it so the next change is sent in full.
 
 The watch sends `interest` when the visible view, account, list, chat, message,
 media item or flags change (deduplicated by a hash), and again after `hello`.
-PKJS holds a chat lease (`POST .../interest`) while a chat, reader or viewer is
+PKJS holds a chat lease (`PUT .../interests/{viewId}`) while a chat, reader or viewer is
 on screen, renews it every 30 s and releases it when the watch leaves the chat
 or the app closes; a lease answered with `interest.limit_reached` only means
 TDLib is not told the chat is open, polling continues.
@@ -745,7 +748,7 @@ watch.
 | PKJS `/updates` request | 8 s |
 | Laravel → adapter `/updates` | 2 s |
 | Laravel media request | 12 s overall, one media slot per API instance, single-flight per rendition |
-| Caddy (LAN and public) | 35 s read, write and proxy response header timeouts |
+| Caddy (LAN and public) | 35 s read and upstream transport write/response-header timeouts; 40 s server write timeout |
 | backend-media | sources up to 4 Mpx after decoding the header; one decode above 1 Mpx at a time |
 
 ### Contract additions
@@ -763,7 +766,7 @@ watch.
   `known_variant=<variant>` the API answers `unchanged: true` without bytes when
   that rendition is still current; access to the account and the token is
   checked again after a render, before the answer is sent.
-- Accounts carry `authorization_generation`; a change means a new Telegram
+- Accounts and `/updates` responses carry `authorization_generation`; a change means a new Telegram
   authorization and makes PKJS drop what it held for the old one.
 - `send_changed` keeps `temporary_message_id` after the send settles, so a
   client can replace its pending row with the real message.

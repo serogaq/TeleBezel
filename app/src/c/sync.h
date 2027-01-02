@@ -21,6 +21,7 @@ typedef struct {
   TbChats *chats;
   TbHistory *history;
   TbSyncPorts ports;
+  TbSpan account;
 } TbSync;
 
 void tb_sync_init(TbSync *sync, TbSession *session, TbChats *chats, TbHistory *history, TbSyncPorts ports);

@@ -11,7 +11,7 @@ function chatShadow(items, summary) {
   return shadow;
 }
 
-function chatOps(codec, shadow, target, summary) {
+function chatOps(codec, shadow, target, summary, partial) {
   var ids = shadow.ids.slice();
   var hashes = {};
   Object.keys(shadow.hash).forEach(function(id) { hashes[id] = shadow.hash[id]; });
@@ -39,11 +39,13 @@ function chatOps(codec, shadow, target, summary) {
     }
     hashes[item.id] = item.hash;
   });
-  ids.slice(unique.length).forEach(function(id) {
-    ops.push(codec.remove(id));
-    delete hashes[id];
-  });
-  ids = ids.slice(0, unique.length);
+  if (!partial) {
+    ids.slice(unique.length).forEach(function(id) {
+      ops.push(codec.remove(id));
+      delete hashes[id];
+    });
+    ids = ids.slice(0, unique.length);
+  }
   return {ops: ops, shadow: {ids: ids, hash: hashes, summary: summaryHash}};
 }
 

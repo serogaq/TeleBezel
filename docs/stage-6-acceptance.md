@@ -25,12 +25,12 @@ send by itself. Supported watches: emery and gabbro.
 | Host C tests | `npm test` in `app/` (`tests/c.js`) | `sync.c`: duplicate and repeated sequences, `deferred`/`rejected`/`skipped`, `chat_at` moves, removal of the selected chat, the 60-message cap while following, all-or-nothing application, a batch from another PKJS instance starting a handshake; session handshake with instance and batch; connection windows; media rebind and invalidation; codec vectors for `batch`, `chat_at`, `remove`, `invalidate` and the new `status`. ASan and UBSan. |
 | PKJS tests | `npm test` (`sync_test.js` and the rest) | Adaptive tempo (2/5/15/30 s, slow on the account list), `has_more` paging with yield, backoff with jitter and `Retry-After`, dirty-set overflow, read spacing and budget, shadows and diffs, the ACK window and broken-link probing, repair on any watch message, instance restarts, account loss (logout, removal, new authorization generation) forgetting cursors, shadows, drafts and receipts once, the instance range of a signed AppMessage integer, the transport watchdog for lost AppMessage callbacks, lazy image chunks and lane fairness, send receipts until ACK, lookup by key without a POST, `send_queue_full` and `storage_unavailable`, the prepared draft, the PKJS announcement on start, Clay saves (full reset vs preferences only). |
 | End-to-end without a watch | `npm test` (`tests/e2e/*.js`) | `sync_path.js`: mock API with a journal → real PKJS → real C decoder and controllers (`tests/watch_replay.c`): an unchanged account sends nothing, renames and new messages reorder the list without losing or duplicating chats, history add/edit/delete, an edit of an older message read by id, an older page anchored by `before_message_id`, the chat list catching up after being hidden, and a PKJS restart that keeps what the watch held. Read, send and media paths still pass. |
-| Backend adapter | `make tdlib-check` | `unread_changed` coalescing, `media_changed` for demanded files only, `ids` and `before_message_id` (validation, mutual exclusion, chat check), a changed item evicted after the fence dropped as `read.changed`, the separate `/updates` slot class, `temporary_message_id` kept. 82 tests. |
-| API | `make api-check` | `sends?key=`, `ids` with `missing` and deduplication, `before_message_id`, new event groups, `variant`/`known_variant`/`unchanged`, the 12 s media deadline, single-flight and the media slot, access re-checked after a render, the `updates` rate limiter. 191 tests. |
+| Backend adapter | `make tdlib-check` | `unread_changed` coalescing, `media_changed` for demanded files only, `ids` and `before_message_id` (validation, mutual exclusion, chat check), a changed item evicted after the fence dropped as `read.changed`, the separate `/updates` slot class, `temporary_message_id` kept. 85 tests. |
+| API | `make api-check` | `sends?key=`, `ids` with `missing` and deduplication, `before_message_id`, new event groups, `variant`/`known_variant`/`unchanged`, the 12 s media deadline, single-flight and the media slot, access re-checked after a render, the `updates` rate limiter. 198 tests. |
 | Functional contract | `make functional-test` | Laravel → real C++ adapter: a lost send answer found by its key with nothing sent twice, messages read by id with `missing`, an older page before a message, conflicting parameters refused, unread counters per list, plus every earlier contract. 51 tests; browser flow passes. |
 | Media service | `make media-check` | 4 Mpx limit before decoding, one large decode at a time, cancellation, progressive, greyscale, 4:4:4 and CMYK JPEGs, fuzzing; about 20 ms per gabbro render. |
 | Workflows | `make workflow-audit` | No new jobs; actionlint and zizmor clean. |
-| Package | `make app-size` | Release 54,940 B (emery) and 57,140 B (gabbro), budget 57,344 B; diagnostic 56,652 and 58,848 B, budget 58,880 B. Stage 5: 52,536, 54,696, 54,240 and 56,408 B. |
+| Package | `make app-size` | SDK 4.44: release 55,508 B (emery) and 57,732 B (gabbro), budget 58,368 B; diagnostic 57,208 and 59,408 B, budget 59,904 B. Previous SDK 4.33.1 Stage 6: 54,940, 57,140, 56,652 and 58,848 B (Stage 5: 52,536, 54,696, 54,240 and 56,408 B). |
 
 ## Emulator checks
 
@@ -42,17 +42,11 @@ reader is open, the reader menu with Reload, a replaced photo in the reader and
 the viewer, a Bluetooth gap with a message added and later deleted, and the chat
 list after returning.
 
-Observed on 2026-10-03 with SDK 4.33.1 (the Russian language pack installed on
-gabbro; the app UI follows the English system locale):
+Observed with SDK 4.44 (`pebble-tool 5.5.1`, `pypkjs 3.1.0` on QuickJS-ng):
 
-- All four paths pass on emery and gabbro; screenshots were checked.
-- Lowest free heap: emery 19,364 B, gabbro 16,864 B (floor 16,384 B), both while
-  a photo is held and a menu is open. Deepest stack: 1,133 B on both.
-- The emulated phone (pypkjs) restarts PKJS when Bluetooth returns and aborts
-  in V8 when a runtime with pending timers is replaced; the emulator scripts
-  load `tests/emulator/pypkjs/sitecustomize.py`, which waits for the old runtime
-  to finish before the new one starts. The watch does not notice the emulated
-  Bluetooth gap, so recovery there relies on the PKJS announcement.
+- All four paths pass on emery and gabbro under SDK 4.44 (including `11-viewer-changed` → `11b-viewer-reloaded` and Bluetooth-gap recovery without the obsolete V8 `sitecustomize.py` workaround); screenshots were checked.
+- Lowest free heap: emery 20,916 B, gabbro 18,116 B (floor 16,384 B; `TB_MEDIA_RESERVE` raised to 19 KiB so holding a photo with a menu open stays 1,732 B above the floor). Deepest stack: 1,133 B on both.
+- The watch does not notice the emulated Bluetooth gap, so recovery there relies on the PKJS announcement.
 - Found and fixed through the emulator: a PKJS instance above 2³¹ that the
   phone sent as a negative integer, a stalled AppMessage queue after a lost
   callback, a new PKJS that the watch never learned about, a stack peak of
@@ -102,6 +96,4 @@ record tokens, cursors or Telegram credentials.
 - Load with 8 accounts, two devices and a burst of 6,000 events is not yet
   measured; the journal keeps 5,000 events per account and a longer gap
   resynchronises.
-- The diagnostic gabbro build has 32 B left under its stage budget and gabbro
-  about 480 B of heap above the floor with a photo and a menu open; later
-  stages must pay for new code with savings.
+- The diagnostic gabbro build has 496 B left under its stage budget (636 B left for release gabbro) and gabbro has 1,732 B of heap above the floor with a photo and a menu open; later stages must pay for new code with savings.

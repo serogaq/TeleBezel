@@ -202,7 +202,11 @@ void tb_session_ready(TbSession *session, uint32_t sequence, uint32_t instance) 
 }
 
 void tb_session_reconnect(TbSession *session) {
-  if (session->phase != TB_SESSION_IDLE || !session->loaded || session->pending) { return; }
+  if (session->phase != TB_SESSION_IDLE || session->pending) { return; }
+  if (!session->loaded) {
+    tb_session_start(session, true);
+    return;
+  }
   submit(session, TB_REQUEST_HELLO, TB_HELLO_TIMEOUT, TB_HELLO_ATTEMPTS, true);
 }
 

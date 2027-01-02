@@ -8,7 +8,6 @@ sdk="${PEBBLE_SDK_VERSION:?PEBBLE_SDK_VERSION is required}"
 pbw="$root/app/build/app.pbw"
 out="$root/app/build/emulator/$platform/media"
 python=$(head -1 "$(command -v pebble)" | sed 's/^#!//')
-export PYTHONPATH="$root/tests/emulator/pypkjs${PYTHONPATH:+:$PYTHONPATH}"
 test -f "$pbw" || { echo "Build the app first: make app-emulator-check builds it with TB_DIAG=1" >&2; exit 1; }
 rm -rf "$out"
 mkdir -p "$out"
@@ -29,9 +28,8 @@ bash "$root/tests/emulator/lang_pack.sh" "$platform"
 "$python" - "$platform" "$sdk" "$port" <<'PY'
 import dbm.dumb, json, os, sys
 platform, sdk, port = sys.argv[1:4]
-directory = os.path.expanduser(f"~/Library/Application Support/Pebble SDK/{sdk}/{platform}/localstorage")
-if not os.path.isdir(os.path.dirname(directory)):
-    directory = os.path.expanduser(f"~/.pebble-sdk/{sdk}/{platform}/localstorage")
+base = os.path.expanduser("~/Library/Application Support/Pebble SDK") if sys.platform == "darwin" else os.path.expanduser("~/.pebble-sdk")
+directory = os.path.join(base, sdk, platform, "localstorage")
 os.makedirs(directory, exist_ok=True)
 store = dbm.dumb.open(os.path.join(directory, "b91f715e-af74-4a90-9df4-fda0fbcd9762"), "c")
 store["telebezel.settings.v1"] = json.dumps({"address": f"127.0.0.1:{port}", "ssl": False, "token": "tb_" + "e" * 43,

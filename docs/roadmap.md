@@ -43,3 +43,9 @@ gain short bounded polling, message reads by id, coalesced unread and file
 events, a conditional image check and stricter time and memory limits. Long
 polling, WebSockets, read markers, offline storage of Telegram content,
 keyboard input, video and audio remain later work.
+
+Stage 7 focuses on production hardening: security, operational readiness,
+resource bounds, and deployment gates across all services.
+
+Stage 8 streamlines self-hosting with a 1-command GHCR deployment flow and a
+simplified Vue 3 `/settings` rework.

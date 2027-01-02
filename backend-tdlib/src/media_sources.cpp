@@ -13,6 +13,7 @@ constexpr std::int32_t download_priority = 24;
 constexpr auto media_abandoned = std::chrono::seconds(30);
 constexpr auto media_call = std::chrono::seconds(2);
 constexpr std::size_t demands_retained = 64;
+constexpr std::size_t demands_per_file = 16;
 
 nlohmann::json media_state(nlohmann::json result, const char *state, std::int64_t retry_after = 0) {
   result["state"] = state;
@@ -42,6 +43,8 @@ void remember_demand(Account &account, std::int32_t file_id, const MediaDemand &
     return;
   if (demands.empty())
     account.media_demand_order.push_back(file_id);
+  if (demands.size() >= demands_per_file)
+    demands.erase(demands.begin());
   demands.push_back(demand);
   while (account.media_demand_order.size() > demands_retained) {
     account.media_demands.erase(account.media_demand_order.front());
@@ -278,37 +281,39 @@ nlohmann::json ReadModelService::media(const std::string &uuid, std::int64_t cha
       }
     }
   }
-  if (start) {
-    // An asynchronous download keeps the shared refresh worker free; the
-    // client learns about completion from the next request.
-    const auto response = broker_.request(
-        fence.client, td_api::make_object<td_api::downloadFile>(file_id, download_priority, 0, 0, false), media_call);
-    if (!response || response->get_id() != td_api::file::ID) {
-      std::lock_guard lock(refresh_mutex_);
-      release_media(key, false, 0);
-    }
-  }
   if (!completed) {
     if (std::string(waiting) == "unavailable")
       return media_state(std::move(result), "unavailable");
-    std::lock_guard lock(context_.mutex_);
-    if (auto *const account = fenced_account(uuid, fence))
-      remember_demand(*account, file_id, {chat_id, message_id, index});
+    {
+      std::lock_guard lock(context_.mutex_);
+      if (auto *const account = fenced_account(uuid, fence))
+        remember_demand(*account, file_id, {chat_id, message_id, index});
+    }
+    if (start) {
+      // Register demand before the asynchronous download can emit completion.
+      const auto response = broker_.request(
+          fence.client, td_api::make_object<td_api::downloadFile>(file_id, download_priority, 0, 0, false), media_call);
+      if (!response || response->get_id() != td_api::file::ID) {
+        std::lock_guard lock(refresh_mutex_);
+        release_media(key, false, 0);
+      }
+    }
     return media_state(std::move(result), waiting, wait);
   }
   result = media_state(std::move(result), "ready");
-  if (!bytes)
-    return result;
-  const auto part =
-      broker_.request(fence.client, td_api::make_object<td_api::readFilePart>(file_id, 0, file.size_), media_call);
-  if (!part || part->get_id() != td_api::data::ID) {
-    invalidate_media(key);
-    return media_state(std::move(result), "downloading", 1);
-  }
-  const auto &data = static_cast<const td_api::data &>(*part).data_;
-  if (data.empty() || data.size() != static_cast<std::size_t>(file.size_)) {
-    invalidate_media(key);
-    return media_state(std::move(result), "downloading", 1);
+  if (bytes) {
+    const auto part =
+        broker_.request(fence.client, td_api::make_object<td_api::readFilePart>(file_id, 0, file.size_), media_call);
+    if (!part || part->get_id() != td_api::data::ID) {
+      invalidate_media(key);
+      return media_state(std::move(result), "downloading", 1);
+    }
+    const auto &data = static_cast<const td_api::data &>(*part).data_;
+    if (data.empty() || data.size() != static_cast<std::size_t>(file.size_)) {
+      invalidate_media(key);
+      return media_state(std::move(result), "downloading", 1);
+    }
+    result["bytes_base64"] = reads::base64_encode(data);
   }
   {
     std::lock_guard lock(context_.mutex_);
@@ -318,7 +323,6 @@ nlohmann::json ReadModelService::media(const std::string &uuid, std::int64_t cha
     if (reads::changed_since(*account, fence, chat_id, item.id_) != nullptr)
       return safe_error("message.cache_miss", 404);
   }
-  result["bytes_base64"] = reads::base64_encode(data);
   return result;
 }
 

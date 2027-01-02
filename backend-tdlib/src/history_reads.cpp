@@ -216,29 +216,30 @@ nlohmann::json ReadModelService::messages_by_ids(const std::string &uuid, std::i
   nlohmann::json items = nlohmann::json::array();
   nlohmann::json missing = nlohmann::json::array();
   for (const auto id : ids) {
-    if (const auto cached = found.find(id); cached != found.end()) {
-      auto item = cached->second;
-      decorate_sender(*account, item);
-      items.push_back(std::move(item));
-      continue;
-    }
     const auto changed = reads::changed_since(*account, fence, chat_id, id);
-    const auto current = account->messages.find({chat_id, id});
-    if (changed != nullptr && changed->value("type", "") != "message_deleted" && current != account->messages.end()) {
-      items.push_back(current->second);
-      continue;
+    nlohmann::json item;
+    bool cache_loaded = false;
+    if (changed != nullptr) {
+      if (changed->value("type", "") != "message_deleted") {
+        if (const auto current = account->messages.find({chat_id, id}); current != account->messages.end())
+          item = current->second;
+        else
+          partial = true;
+      }
+    } else if (const auto cached = found.find(id); cached != found.end()) {
+      item = cached->second;
+    } else if (const auto loaded = fetched.find(id); loaded != fetched.end()) {
+      item = loaded->second;
+      cache_loaded = true;
     }
-    const auto loaded = fetched.find(id);
-    if (changed == nullptr && loaded != fetched.end()) {
-      auto item = loaded->second;
+    if (!item.is_null()) {
       decorate_sender(*account, item);
-      context_.put_message(*account, {chat_id, id}, item);
+      if (cache_loaded)
+        context_.put_message(*account, {chat_id, id}, item);
       items.push_back(std::move(item));
-      continue;
+    } else {
+      missing.push_back(std::to_string(id));
     }
-    if (changed != nullptr && changed->value("type", "") != "message_deleted")
-      partial = true;
-    missing.push_back(std::to_string(id));
   }
   return ReadEnvelope::capture(cursors_, *account, fence)
       .wrap({{"items", items},

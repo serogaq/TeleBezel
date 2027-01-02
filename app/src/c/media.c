@@ -264,8 +264,10 @@ void tb_media_bind(TbMedia *media, const char *account, const char *chat, const 
     const uint8_t gained = (uint8_t)(flags & ~media->flags);
     media->flags = flags;
     media->count = count ? count : 1;
-    if (media->index >= media->count) { media->index = 0; }
-    if ((gained & TB_MEDIA_FLAG_RESTRICTED) || ((gained & TB_MEDIA_FLAG_SPOILER) && !media->reveal) || !(flags & (TB_MEDIA_FLAG_IMAGE | TB_MEDIA_FLAG_RESTRICTED))) {
+    if (media->index >= media->count) {
+      tb_media_release(media);
+      media->phase = TB_MEDIA_UNAVAILABLE;
+    } else if ((gained & TB_MEDIA_FLAG_RESTRICTED) || ((gained & TB_MEDIA_FLAG_SPOILER) && !media->reveal) || !(flags & (TB_MEDIA_FLAG_IMAGE | TB_MEDIA_FLAG_RESTRICTED))) {
       tb_media_release(media);
       media->revealed = false;
       media->phase = initial_phase(flags);

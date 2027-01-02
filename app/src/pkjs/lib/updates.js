@@ -28,13 +28,14 @@ function create(options) {
           return;
         }
         if (!result.ok) {
-          deliver({ok: false, result: result, events: [], resynced: resynced, hasMore: false, status: null});
+          deliver({ok: false, result: result, events: [], resynced: resynced, hasMore: false, status: null, authorizationGeneration: null});
           return;
         }
         var data = result.data;
         if (typeof data.cursor === 'string' && data.cursor) { cursors[account] = data.cursor; }
         deliver({ok: true, result: result, events: Array.isArray(data.events) ? data.events : [], resynced: resynced, hasMore: data.has_more === true,
-          status: data.status && typeof data.status === 'object' ? data.status : null});
+          status: data.status && typeof data.status === 'object' ? data.status : null,
+          authorizationGeneration: Number.isInteger(data.authorization_generation) ? data.authorization_generation : null});
       });
     }
     attempt();

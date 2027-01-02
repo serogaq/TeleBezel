@@ -761,6 +761,7 @@ TEST_F(RuntimeTest, UpdatesReportConnectionState) {
   transport->emit_update(
       1, td_api::make_object<td_api::updateConnectionState>(td_api::make_object<td_api::connectionStateReady>()));
   wait_until([&] { return runtime->updates(first, "", 100).value("connection", "") == "ready"; });
+  ASSERT_EQ(runtime->updates(first, "", 100).value("authorization_generation", 0), 1);
   ASSERT_EQ(runtime->chats(first, "main", 20, "").value("connection", ""), "ready");
 }
 
@@ -825,12 +826,11 @@ TEST_F(RuntimeTest, FinishedDownloadsAreAnnouncedWithoutTheFile) {
   const auto cursor = runtime->updates(first, "", 100).value("cursor", "");
   transport->queue_response(td_api::getMessageLocally::ID, media_fixture::photo(55));
   transport->queue_response(td_api::getFile::ID, media_fixture::file(552, 4, false, false));
-  transport->queue_response(td_api::downloadFile::ID, media_fixture::file(552, 4, false, true));
+  for (const auto id : {999, 552})
+    transport->precede_response(td_api::downloadFile::ID,
+                                td_api::make_object<td_api::updateFile>(media_fixture::file(id, 4, true, false)));
+  transport->queue_response(td_api::downloadFile::ID, media_fixture::file(552, 4, true, false));
   ASSERT_EQ(runtime->media(first, 42, 55, 0, 260, false, false).value("state", ""), "downloading");
-  auto progress = td_api::make_object<td_api::updateFile>(media_fixture::file(552, 4, false, true));
-  transport->emit_update(1, std::move(progress));
-  transport->emit_update(1, td_api::make_object<td_api::updateFile>(media_fixture::file(999, 4, true, false)));
-  transport->emit_update(1, td_api::make_object<td_api::updateFile>(media_fixture::file(552, 4, true, false)));
   wait_until([&] { return !sync_fixture::typed(runtime->updates(first, cursor, 100), "media_changed").empty(); });
   const auto changes = sync_fixture::typed(runtime->updates(first, cursor, 100), "media_changed");
   ASSERT_EQ(changes.size(), 1U);
@@ -843,6 +843,45 @@ TEST_F(RuntimeTest, FinishedDownloadsAreAnnouncedWithoutTheFile) {
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   ASSERT_EQ(sync_fixture::typed(runtime->updates(first, cursor, 100), "media_changed").size(), 1U)
       << "a file is announced once per request";
+}
+
+TEST_F(RuntimeTest, SharedFileDownloadKeepsBoundedDemands) {
+  transport->emit_state(1, td_api::make_object<td_api::authorizationStateReady>());
+  wait_until([&] { return runtime->snapshot(first).value("authorization_state", "") == "ready"; });
+  const auto cursor = runtime->updates(first, "", 100).value("cursor", "");
+  for (std::int64_t id = 71; id <= 90; ++id) {
+    auto photo = media_fixture::photo(55);
+    photo->id_ = id;
+    transport->queue_response(td_api::getMessageLocally::ID, std::move(photo));
+    transport->queue_response(td_api::getFile::ID, media_fixture::file(552, 4, false, id != 71));
+    if (id == 71)
+      transport->queue_response(td_api::downloadFile::ID, media_fixture::file(552, 4, false, true));
+    ASSERT_EQ(runtime->media(first, 42, id, 0, 260, false, false).value("state", ""), "downloading");
+  }
+  transport->emit_update(1, td_api::make_object<td_api::updateFile>(media_fixture::file(552, 4, true, false)));
+  wait_until([&] { return !sync_fixture::typed(runtime->updates(first, cursor, 100), "media_changed").empty(); });
+  const auto changes = sync_fixture::typed(runtime->updates(first, cursor, 100), "media_changed");
+  ASSERT_EQ(changes.size(), 16U);
+  ASSERT_EQ(changes.front().value("message_id", ""), "75");
+  ASSERT_EQ(changes.back().value("message_id", ""), "90");
+}
+
+TEST_F(RuntimeTest, AReadyMediaDescriptorRejectsDeletionAndSessionChanges) {
+  transport->emit_state(1, td_api::make_object<td_api::authorizationStateReady>());
+  wait_until([&] { return runtime->snapshot(first).value("authorization_state", "") == "ready"; });
+  transport->emit_update(1, td_api::make_object<td_api::updateNewChat>(sync_fixture::chat(42)));
+  wait_until([&] { return runtime->chat(first, 42).contains("item"); });
+  const auto describe = [&](std::int64_t id, std::int32_t file_id) {
+    transport->queue_response(td_api::getMessageLocally::ID, media_fixture::photo(id));
+    transport->queue_response(td_api::getFile::ID, media_fixture::file(file_id, 4, true, false));
+    return runtime->media(first, 42, id, 0, 260, false, false);
+  };
+  transport->precede_response(td_api::getFile::ID, td_api::make_object<td_api::updateDeleteMessages>(
+                                                       42, std::vector<std::int64_t>{55}, true, false));
+  ASSERT_EQ(describe(55, 552).value("code", ""), "message.cache_miss");
+  transport->precede_response(td_api::getFile::ID, td_api::make_object<td_api::updateAuthorizationState>(
+                                                       td_api::make_object<td_api::authorizationStateLoggingOut>()));
+  ASSERT_EQ(describe(56, 562).value("code", ""), "sync.resync_required");
 }
 
 TEST_F(RuntimeTest, MessagesByIdReportMissingInsteadOfDeleted) {
@@ -870,6 +909,36 @@ TEST_F(RuntimeTest, MessagesByIdReportMissingInsteadOfDeleted) {
   ASSERT_FALSE(result.value("partial", true));
   ASSERT_FALSE(nullable(result, "updates_cursor").empty());
   ASSERT_EQ(remote(), before) << "lookups by id never leave local storage";
+}
+
+TEST_F(RuntimeTest, MessagesByIdRespectEditsAndDeletionsOfCachedItemsDuringLookup) {
+  transport->emit_state(1, td_api::make_object<td_api::authorizationStateReady>());
+  wait_until([&] { return runtime->snapshot(first).value("authorization_state", "") == "ready"; });
+  transport->emit_update(1, td_api::make_object<td_api::updateNewChat>(sync_fixture::chat(42)));
+  const auto cursor = runtime->updates(first, "", 100).value("cursor", "");
+  for (const auto id : {70, 71, 72})
+    transport->emit_update(1, td_api::make_object<td_api::updateNewMessage>(sync_fixture::text(id, "cached")));
+  wait_until([&] { return sync_fixture::typed(runtime->updates(first, cursor, 100), "message_changed").size() == 3; });
+  transport->precede_response(td_api::getMessageLocally::ID, td_api::make_object<td_api::updateDeleteMessages>(
+                                                                 42, std::vector<std::int64_t>{70}, true, false));
+  transport->precede_response(
+      td_api::getMessageLocally::ID,
+      td_api::make_object<td_api::updateMessageContent>(42, 71, std::move(sync_fixture::text(71, "edit")->content_)));
+  auto user = td_api::make_object<td_api::user>();
+  user->id_ = 7;
+  user->first_name_ = "Ada";
+  transport->precede_response(td_api::getMessageLocally::ID, td_api::make_object<td_api::updateUser>(std::move(user)));
+  transport->precede_response(td_api::getMessageLocally::ID, td_api::make_object<td_api::updateDeleteMessages>(
+                                                                 42, std::vector<std::int64_t>{72}, false, true));
+  transport->queue_response(td_api::getMessageLocally::ID, sync_fixture::text(73, "local"));
+  const auto result = runtime->messages_by_ids(first, 42, {70, 71, 72, 73});
+  ASSERT_EQ(result["items"].size(), 2U);
+  ASSERT_EQ(result["items"][0].value("id", ""), "71");
+  ASSERT_EQ(result["items"][0]["content"].value("text", ""), "edit");
+  ASSERT_EQ(result["items"][0]["sender"].value("name", ""), "Ada");
+  ASSERT_EQ(result["items"][1].value("id", ""), "73");
+  ASSERT_EQ(result["missing"], nlohmann::json::array({"70", "72"}));
+  ASSERT_TRUE(result.value("partial", false));
 }
 
 TEST_F(RuntimeTest, HistoryAnchorsOnAMessageIdOfAKnownChat) {

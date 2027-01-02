@@ -26,7 +26,7 @@ final class TelegramReadResource extends ApiResource
         } elseif ($kind === 'interest') {
             $data = self::pick($data, ['active', 'expires_in', 'expires_in_seconds', 'lease_seconds', 'released', 'chat_id']);
         } else {
-            $data = self::pick($data, ['items', 'missing', 'events', 'stale', 'partial', 'has_more', 'next_cursor', 'retry_cursor', 'updates_cursor', 'observed_at', 'source', 'cursor', 'refresh', 'connection', 'local_exhausted', 'fallback_reason', 'unread', 'status']);
+            $data = self::pick($data, ['items', 'missing', 'events', 'stale', 'partial', 'has_more', 'next_cursor', 'retry_cursor', 'updates_cursor', 'observed_at', 'source', 'cursor', 'refresh', 'connection', 'local_exhausted', 'fallback_reason', 'unread', 'status', 'authorization_generation']);
             if (is_array($data['unread'] ?? null)) {
                 $data['unread'] = self::pick(Values::object($data['unread']), ['chats', 'messages']);
             }

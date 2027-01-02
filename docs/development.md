@@ -84,7 +84,7 @@ Linux CI also enables leak detection.
 logic tests, then validates fresh migrations, full rollback and reapplication
 against its disposable database. Test doubles are also checked by PHPStan.
 Pebble controllers (request layer, session, chats, history, full text,
-compose, send tracker, notifications) are
+compose, send tracker, notifications, media, sync) are
 plain C with injected send, timer, clock and render ports; `tests/c.js` builds
 them on the host with ASan and UBSan. PKJS modules are tested with fake XHR and
 Pebble objects, the backend-produced fixtures in `tests/contracts/read-api/`, and
@@ -94,11 +94,7 @@ runs all of them, builds emery and gabbro and checks the static footprint
 budget; `make app-emulator-check PLATFORM=emery` walks the read, send, media
 and sync paths in QEMU with a `TB_DIAG` build and checks heap and stack against
 `tests/emulator/diag-baseline.json`. The sync path changes the mock's data
-through `POST /__mock/control`. The scripts put `tests/emulator/pypkjs` on
-`PYTHONPATH`, so the emulated phone waits for an old PKJS runtime to stop
-before starting a new one (pypkjs otherwise aborts in V8 when Bluetooth returns
-while timers are pending); `make app-emulator-check` restarts the emulator so
-the patch is loaded. Watch memory rules are in `app/README.md`.
+through `POST /__mock/control`. Watch memory rules are in `app/README.md`.
 
 Owner-access transactions are coordinated by `TransactionManager`. Its database
 adapter retries deadlocks; services pass scalar/DTO data to repository methods

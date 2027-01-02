@@ -338,7 +338,7 @@ static void pull_changed(void *context) {
 
 static void pull_trigger(void *context) {
   TbHistoryWindow *view = context;
-  view->follow_bottom = true;
+  tb_history_window_follow(view);
   tb_history_refresh(view->history);
 }
 

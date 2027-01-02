@@ -84,6 +84,7 @@ void tb_history_refresh(TbHistory *history);
 void tb_history_retry(TbHistory *history);
 void tb_history_timer(TbHistory *history);
 void tb_history_close(TbHistory *history);
+void tb_history_clear(TbHistory *history);
 int tb_history_find(const TbHistory *history, const char *id);
 bool tb_history_upsert(TbHistory *history, const TbMessageRecord *record);
 bool tb_history_remove(TbHistory *history, const char *id);

@@ -20,12 +20,17 @@ function create(storage, random, options) {
   var setTimer = options.setTimeout || setTimeout;
   var clearTimer = options.clearTimeout || clearTimeout;
   var active = null;
+  var fallbackId = null;
 
   function viewId() {
     var stored = null;
     try { stored = storage.getItem(STORAGE_KEY); } catch (_error) { stored = null; }
-    if (typeof stored === 'string' && UUID_PATTERN.test(stored)) { return stored; }
-    var created = uuid(random);
+    if (typeof stored === 'string' && UUID_PATTERN.test(stored)) {
+      fallbackId = stored;
+      return stored;
+    }
+    var created = fallbackId || uuid(random);
+    fallbackId = created;
     try { storage.setItem(STORAGE_KEY, created); } catch (_error) { return created; }
     return created;
   }

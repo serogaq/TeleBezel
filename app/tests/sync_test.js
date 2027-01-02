@@ -412,4 +412,50 @@ assert.strictEqual(logout.batches().length, statusBatches, 'the watch is told ab
   assert.ok(instance > 0 && instance <= 0x7FFFFFFF, 'the instance travels as a signed 32-bit AppMessage integer');
 });
 
+var genPoll = opened(V.chats);
+loadChats(genPoll, ['1']);
+genPoll.advance(2000);
+genPoll.answer('updates', journal([], {authorization_generation: 2}));
+genPoll.advance(2000);
+genPoll.answer('updates', journal([], {authorization_generation: 3}));
+assert.deepStrictEqual(genPoll.forgotten, [ACCOUNT], 'authorization_generation change on /updates forgets the account immediately');
+assert.strictEqual(records(genPoll.lastBatch(), 'status')[0].code, protocol.result.account_needs_login);
+
+var missingOlder = opened(V.history);
+loadHistory(missingOlder, ['10', '9', '8', '7', '6']);
+missingOlder.advance(2000);
+missingOlder.answer('updates', journal([{type: 'message_changed', chat_id: CHAT, message_id: '11', sequence: 1}]));
+missingOlder.advance(3000);
+missingOlder.answer('history', ok(page([message('11'), message('10'), message('9'), message('8')])));
+missingOlder.ack();
+missingOlder.advance(2000);
+missingOlder.answer('updates', journal([{type: 'message_changed', chat_id: CHAT, message_id: '6', sequence: 2}]));
+missingOlder.advance(3000);
+missingOlder.answer('history', ok({items: [], missing: ['6'], partial: false, updates_cursor: 'u'}));
+assert.deepStrictEqual(records(missingOlder.lastBatch(), 'remove').map(function(record) { return record.id; }), ['6'], 'missing older ids are removed from the watch');
+
+var drifted = opened(V.chats);
+loadChats(drifted, ['1', '2']);
+drifted.ack();
+drifted.advance(2000);
+drifted.answer('updates', journal([{type: 'chat_changed', chat_id: '1', field: 'title', sequence: 1}]));
+drifted.advance(3000);
+drifted.answer('chats', ok(page([chat('1', {title: 'New'}), chat('2')])));
+drifted.ack(protocol.outcome.applied, undefined, 5);
+assert.strictEqual(drifted.sync.snapshot().shadows['c|' + ACCOUNT + '|main'], undefined, 'mismatched VIEW_LENGTH drops a drifted chat shadow');
+
+var pulledOverDefer = opened(V.chats);
+loadChats(pulledOverDefer, ['1', '2']);
+pulledOverDefer.ack();
+pulledOverDefer.advance(2000);
+pulledOverDefer.answer('updates', journal([{type: 'chat_changed', chat_id: '2', field: 'position', sequence: 1}]));
+pulledOverDefer.advance(3000);
+pulledOverDefer.answer('chats', ok(page([chat('2'), chat('1')])));
+var deferredBatch = pulledOverDefer.lastBatch();
+pulledOverDefer.ack(protocol.outcome.deferred, deferredBatch);
+var countBeforePull = pulledOverDefer.batches().length;
+loadChats(pulledOverDefer, ['1', '2', '3']);
+pulledOverDefer.advance(syncModule.DEFER_DELAY_MS + 100);
+assert.strictEqual(pulledOverDefer.batches().length, countBeforePull, 'a fresh pull cancels a pending deferred batch');
+
 process.stdout.write('PKJS sync tests passed\n');

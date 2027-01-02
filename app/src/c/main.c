@@ -49,7 +49,7 @@
 #define TB_TEMPLATES_CAPACITY 50
 #define TB_TEMPLATE_PREVIEW 64
 #define TB_DRAFT_TEXT 1100
-#define TB_MEDIA_RESERVE 18432
+#define TB_MEDIA_RESERVE 19456
 #define TB_MEDIA_MIN 4096
 #define TB_MEDIA_WAIT 30000
 
@@ -108,7 +108,7 @@ static uint32_t s_inbox_size;
 static uint32_t s_summary_revision;
 static AppTimer *s_reload_timer;
 static uint8_t s_reload_pending;
-static int s_menu_message = -1;
+static char s_menu_message[TB_TELEGRAM_ID_SIZE];
 static bool s_compose_from_reader;
 static int s_account = -1;
 static uint32_t s_default_request;
@@ -223,7 +223,7 @@ static void close_views(void) {
   tb_message_text_close(&s_app->text);
   tb_message_text_close(&s_app->quote);
   s_app->quote_id[0] = '\0';
-  tb_history_close(&s_app->history);
+  tb_history_clear(&s_app->history);
   tb_connection_close(&s_app->connection);
   tb_chats_close(&s_app->chats);
 }
@@ -450,7 +450,7 @@ static void history_changed(void *context) {
   if (s_app->history.error != TB_ERROR_NONE) {
     if (handle_fatal(s_app->history.error)) { return; }
     if (s_app->history.error == TB_RESULT_CHAT_NOT_FOUND) {
-      tb_history_close(&s_app->history);
+      tb_history_clear(&s_app->history);
       s_app->history.loaded = false;
       if (in_stack(s_app->history_view.window)) { window_stack_remove(s_app->history_view.window, false); }
       show_info(s_strings->title, s_strings->chat_not_found);
@@ -555,7 +555,10 @@ static void media_changed(void *context) {
 
 static void media_chosen(void *context, uint8_t action) {
   (void)context;
-  if (action == TB_ACTION_MEDIA_RETRY) { tb_media_retry(&s_app->media); }
+  if (action == TB_ACTION_MEDIA_RETRY) {
+    if (s_app->media.phase == TB_MEDIA_CHANGED) { tb_media_load(&s_app->media); }
+    else { tb_media_retry(&s_app->media); }
+  }
   else if (action == TB_ACTION_SPOILER) { tb_media_reveal(&s_app->media); }
   else if (action == TB_ACTION_BACK && in_stack(s_app->media_view.window)) { window_stack_remove(s_app->media_view.window, true); }
 }
@@ -566,7 +569,7 @@ static void media_menu(void *context) {
   uint8_t actions[3];
   uint8_t count = 0;
   const TbMediaPhase phase = s_app->media.phase;
-  if (phase == TB_MEDIA_ERROR || phase == TB_MEDIA_NO_MEMORY || phase == TB_MEDIA_UNAVAILABLE) {
+  if (phase == TB_MEDIA_ERROR || phase == TB_MEDIA_NO_MEMORY || phase == TB_MEDIA_UNAVAILABLE || phase == TB_MEDIA_CHANGED) {
     labels[count] = s_strings->media_retry;
     actions[count++] = TB_ACTION_MEDIA_RETRY;
   }
@@ -825,7 +828,7 @@ static void write_to_chat(void *context) {
 
 static void message_chosen(void *context, uint8_t action) {
   (void)context;
-  const int index = s_menu_message;
+  const int index = s_menu_message[0] ? tb_history_find(&s_app->history, s_menu_message) : -1;
   if (index < 0 || index >= s_app->history.count) { return; }
   if (action == TB_ACTION_REPLY) {
     s_compose_from_reader = false;
@@ -843,7 +846,8 @@ static void message_chosen(void *context, uint8_t action) {
 static void message_menu(void *context, int index) {
   (void)context;
   if (index < 0 || index >= s_app->history.count) { return; }
-  s_menu_message = index;
+  strncpy(s_menu_message, s_app->history.items[index].id, sizeof(s_menu_message) - 1);
+  s_menu_message[sizeof(s_menu_message) - 1] = '\0';
   const char *labels[4];
   uint8_t actions[4];
   uint8_t count = 0;
@@ -1010,7 +1014,9 @@ void tb_app_appeared(void) {
 
 static bool sync_deferred(void *context, uint8_t view) {
   (void)context;
-  return (view == TB_VIEW_CHATS ? s_app->chats_view.pull.phase : view == TB_VIEW_HISTORY ? s_app->history_view.pull.phase : TB_PULL_IDLE) != TB_PULL_IDLE;
+  if (view == TB_VIEW_CHATS) { return s_app->chats_view.pull.phase != TB_PULL_IDLE || s_app->chats_view.touch.tracker.down; }
+  if (view == TB_VIEW_HISTORY) { return s_app->history_view.pull.phase != TB_PULL_IDLE || s_app->history_view.touch.tracker.down; }
+  return false;
 }
 
 static void apply_prefs(void) {
@@ -1025,6 +1031,11 @@ static void sync_record(void *context, uint8_t type, const uint8_t *data, uint16
   (void)context;
   if (type == TB_RECORD_STATUS) {
     if (length != 4) { return; }
+    const TbSpan account = s_app->sync.account;
+    if (account.length > 0 && (s_account < 0 || s_account >= s_app->session.count || account.length != strlen(s_app->session.accounts[s_account].id) ||
+                               memcmp(account.data, s_app->session.accounts[s_account].id, account.length) != 0)) {
+      return;
+    }
     tb_connection_status(&s_app->connection, data[0], data[1] != 0, (data[2] & TB_STATUS_FLAG_STALE) != 0, data[3]);
     if (data[3] != TB_RESULT_OK) { handle_fatal(data[3]); }
   } else if (type == TB_RECORD_PREFS) {
@@ -1046,10 +1057,11 @@ static void sync_invalidate(void *context, const TbInvalidateRecord *record) {
 
 static void sync_message(void *context, const char *id, bool removed) {
   (void)context;
-  if (!in_stack(s_app->reader.window) || strcmp(s_app->reader.message.id, id) != 0) { return; }
-  const bool bound = strcmp(s_app->media.message, id) == 0;
+  const bool reader_open = in_stack(s_app->reader.window) && strcmp(s_app->reader.message.id, id) == 0;
+  const bool bound = strcmp(s_app->media.message, id) == 0 || (s_app->media.item[0] && strcmp(s_app->media.item, id) == 0);
+  if (!reader_open && !(removed && bound)) { return; }
   if (removed) {
-    tb_reader_window_notice(&s_app->reader, s_strings->message_deleted);
+    if (reader_open) { tb_reader_window_notice(&s_app->reader, s_strings->message_deleted); }
     if (bound) {
       tb_media_release(&s_app->media);
       s_app->media.phase = TB_MEDIA_UNAVAILABLE;
@@ -1070,6 +1082,11 @@ static void sync_applied(void *context, uint8_t view) {
   (void)context;
   if (view == TB_VIEW_CHATS) { chats_changed(NULL); }
   else if (view == TB_VIEW_HISTORY) { reload_later(TB_RELOAD_HISTORY); }
+  else if (view == TB_VIEW_ACCOUNTS) {
+    if (s_app->chats.account[0]) { s_account = tb_session_find(&s_app->session, s_app->chats.account); }
+    else if (s_account >= s_app->session.count) { s_account = -1; }
+    tb_accounts_window_reload(&s_app->accounts, s_account >= 0 ? s_account : remembered_account());
+  }
 }
 
 static void sync_ack(void *context, uint16_t sequence, uint8_t outcome, uint16_t length) {
@@ -1104,7 +1121,7 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   if (kind == TB_RESPONSE_READY) {
     if (sequence > 0) {
       tb_session_ready(&s_app->session, (uint32_t)sequence, (uint32_t)number(iter, MESSAGE_KEY_INSTANCE));
-      tb_connection_status(&s_app->connection, s_app->connection.state, s_app->connection.proxy, false, TB_RESULT_OK);
+      if (s_app->session.loaded && !s_app->session.renewed) { send_interest(true); }
     } else {
       tb_session_reconnect(&s_app->session);
     }

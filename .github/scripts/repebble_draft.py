@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed, byte-identical, invisible upload using pinned pebble-tool 5.0.40.
+"""Fail-closed, byte-identical, invisible upload using pinned pebble-tool 5.5.1.
 
 The upstream publish command rebuilds and hard-codes publication flags. Keep
 the dependency intact and guard its only multipart write boundary instead.
@@ -13,8 +13,8 @@ import sys
 import zipfile
 from pathlib import Path
 
-EXPECTED_SOURCE_SHA256 = "465bbebcab01e6ba1ad03e05b541d9c258f641e142f7afc4f1c30e896723d7dc"
-EXPECTED_TOOL_VERSION = "5.0.40"
+EXPECTED_SOURCE_SHA256 = "208feabe00784ab0e6db333e848079c3a0590fb8ef0b92a4504dac78ede9ca88"
+EXPECTED_TOOL_VERSION = "5.5.1"
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -23,9 +23,20 @@ def guard_publisher_source(version, path):
     if version != EXPECTED_TOOL_VERSION or sha256(path) != EXPECTED_SOURCE_SHA256:
         raise RuntimeError("Unknown pebble-tool version/source; no upload permitted")
 
+def guard_stage_large_pbw(pbw_path, threshold):
+    try:
+        size = os.path.getsize(pbw_path)
+    except OSError as exc:
+        raise RuntimeError(f"Could not inspect PBW size: {exc}") from exc
+    if size > threshold:
+        raise RuntimeError("Presigned PBW upload is not permitted during draft staging")
+    return None
+
 def guard_upload(url, data, files, expected_sha):
     if not re.fullmatch(r"https://appstore-api\.repebble\.com/api/dashboard/apps(?:/[^/]+/releases)?", url):
         raise RuntimeError("Unexpected RePebble upload endpoint")
+    if "pbwKey" in data or "pbwName" in data:
+        raise RuntimeError("Presigned PBW upload is not permitted during draft staging")
     if "isPublished" not in data:
         raise RuntimeError("Upstream publication payload changed")
     data = dict(data)
@@ -87,9 +98,16 @@ def main():
     def no_developer_create(cls, api_base, firebase_id_token):
         raise ToolError("Developer account must already be linked before release staging")
 
+    def no_presigned_upload(cls, api_base, firebase_id_token, pbw_path, app_id=None):
+        try:
+            return guard_stage_large_pbw(pbw_path, cls.PRESIGNED_PBW_THRESHOLD)
+        except RuntimeError as exc:
+            raise ToolError(str(exc)) from exc
+
     publish.PublishCommand._post_with_wait_bar = classmethod(guarded_post)
     publish.PublishCommand._build_project = no_build
     publish.PublishCommand._create_developer = classmethod(no_developer_create)
+    publish.PublishCommand._stage_large_pbw = classmethod(no_presigned_upload)
 
     from pebble_tool import run_tool
     args = sys.argv[1:]

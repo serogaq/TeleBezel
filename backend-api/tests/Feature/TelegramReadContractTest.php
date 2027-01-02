@@ -287,13 +287,14 @@ test('forwarded messages name their original author and keep only declared field
     ]);
 });
 
-test('updates report the connection and whether the account goes through a proxy', function (): void {
+test('updates report the authorization generation, connection and proxy status', function (): void {
     Http::fake([
         '*' => Http::response([
             'data' => [
                 'items' => [],
                 'cursor' => 'next',
                 'has_more' => false,
+                'authorization_generation' => 7,
                 'connection' => 'connecting_to_proxy',
             ],
         ]),
@@ -301,6 +302,7 @@ test('updates report the connection and whether the account goes through a proxy
     $updates = '/v1/telegram/accounts/'.$this->account->id.'/updates';
     $this->withToken($this->token)->getJson($updates)
         ->assertOk()
+        ->assertJsonPath('data.authorization_generation', 7)
         ->assertJsonPath('data.status', [
             'connection' => 'connecting_to_proxy',
             'proxy' => false,

@@ -59,6 +59,7 @@ function create(options) {
   var shadows = {};
   var jobs = [];
   var inflight = null;
+  var deferred = null;
   var seq = 0;
   var marks = 0;
   var reading = null;
@@ -206,11 +207,27 @@ function create(options) {
     statusOp(account, status.connection, status.proxy, code);
   }
 
+  function clearDeferred(predicate) {
+    if (!deferred || (predicate && !predicate(deferred.job))) { return; }
+    if (deferred.timer) { clearTimer(deferred.timer); }
+    deferred = null;
+  }
+
   function forget(account) {
     Object.keys(shadows).forEach(function(key) { if (key.indexOf('|' + account + '|') !== -1) { delete shadows[key]; } });
     if (accounts[account] && accounts[account].timer) { clearTimer(accounts[account].timer); }
     delete accounts[account];
     jobs = jobs.filter(function(job) { return job.account !== account; });
+    clearDeferred(function(job) { return job.account === account; });
+    if (inflight && inflight.job.account === account) {
+      if (inflight.timer) { clearTimer(inflight.timer); }
+      options.transport.cancel('b|' + inflight.seq);
+      inflight = null;
+    }
+    if (reading && reading.account === account) {
+      if (reading.handle && typeof reading.handle.abort === 'function') { reading.handle.abort(); }
+      reading = null;
+    }
     if (media && media.account === account) { media = null; }
     options.updates.forget(account);
   }
@@ -255,6 +272,16 @@ function create(options) {
     if (!outcome.ok) {
       failed(account, outcome.result);
       return;
+    }
+    if (outcome.authorizationGeneration !== null && outcome.authorizationGeneration !== undefined) {
+      var prevKnown = known[account];
+      if (prevKnown && prevKnown.generation !== null && prevKnown.generation !== outcome.authorizationGeneration) {
+        lost(account);
+        known[account] = {generation: outcome.authorizationGeneration};
+        if (interest && interest.account === account) { statusOp(account, 'connecting', false, protocol.result.account_needs_login); }
+        return;
+      }
+      known[account] = {generation: outcome.authorizationGeneration};
     }
     entry.errors = 0;
     delete gone[account];
@@ -312,7 +339,7 @@ function create(options) {
       entry.ids[message] = true;
       if (++entry.count > DIRTY_IDS) { entry.all = true; }
     }
-    if (media && media.account === account && media.chat === chat && media.message === message) { media.check = true; }
+    if (media && media.account === account && media.chat === chat && (media.message === message || media.item === message)) { media.check = true; }
   }
 
   function markRemoved(account, chat, message) {
@@ -347,7 +374,7 @@ function create(options) {
   }
 
   function viewBusy(key) {
-    return (inflight && inflight.job.key === key) || jobs.some(function(job) { return job.key === key; });
+    return (inflight && inflight.job.key === key) || (deferred && deferred.job.key === key) || jobs.some(function(job) { return job.key === key; });
   }
 
   function pump() {
@@ -370,6 +397,7 @@ function create(options) {
     var removes = Object.keys(entry.removes);
     if (removes.length && !entry.all && !entry.summary && entry.count <= 0) {
       var removal = diff.removal(codec, shadows[key], removes);
+      removal.shadow.floor = shadows[key].floor;
       var parts = key.split('|');
       var mark = entry.mark;
       if (!removal.ops.length) { clearDirty(interest.account, key, mark); return; }
@@ -421,7 +449,7 @@ function create(options) {
       return;
     }
     var token = link.token();
-    reading = {key: key};
+    reading = {key: key, account: account};
     reading.handle = options.api.chats(value, account, {list: list, limit: Math.min(CHATS_WINDOW, Math.max(limits.chatsPage, shadow.ids.length))},
       function(result) {
         if (!link.live(token) || !reading || reading.key !== key) { return; }
@@ -434,14 +462,14 @@ function create(options) {
         var summary = records.summary(data, proxy);
         var items = records.chats(Array.isArray(data.items) ? data.items : [], list, limits.chatsText);
         items.forEach(function(item) { if (options.title) { options.title(account, item.id, item.title); } });
-        var changes = diff.chatOps(codec, current, items, {bytes: summary, hash: recordsModule.hash(summary)});
+        var changes = diff.chatOps(codec, current, items, {bytes: summary, hash: recordsModule.hash(summary)}, data.partial === true);
         reading = null;
         if (!changes.ops.length) {
-          clearDirty(account, key, mark);
+          if (data.partial !== true) { clearDirty(account, key, mark); }
           pump();
           return;
         }
-        enqueue({key: key, view: views.chats, account: account, list: list, ops: changes.ops, shadow: changes.shadow, mark: mark});
+        enqueue({key: key, view: views.chats, account: account, list: list, ops: changes.ops, shadow: changes.shadow, mark: data.partial === true ? undefined : mark});
         pump();
       });
   }
@@ -463,24 +491,28 @@ function create(options) {
     var page = null;
     var complete = false;
     var extra = [];
-    reading = {key: key};
+    var missingIds = [];
+    var olderPartial = false;
+    reading = {key: key, account: account};
     function current() { return link.live(token) && reading && reading.key === key; }
     function done() {
       var base = shadows[key];
       reading = null;
       if (!base) { pump(); return; }
       var changes = diff.historyOps(codec, base, page, complete, extra);
-      var removal = diff.removal(codec, changes.shadow, Object.keys(entry.removes).filter(function(id) { return changes.shadow.hash[id] !== undefined; }));
+      var toRemove = Object.keys(entry.removes).concat(missingIds).filter(function(id) { return changes.shadow.hash[id] !== undefined; });
+      var removal = diff.removal(codec, changes.shadow, toRemove);
       var ops = changes.ops.concat(removal.ops);
       var next = removal.shadow;
       next.floor = page && page.length ? diff.oldest(page) : base.floor;
+      var clearMark = olderPartial ? undefined : mark;
       if (!ops.length) {
         shadows[key] = next;
-        clearDirty(account, key, mark);
+        if (clearMark !== undefined) { clearDirty(account, key, clearMark); }
         pump();
         return;
       }
-      enqueue({key: key, view: views.history, account: account, chat: chat, ops: ops, shadow: next, mark: mark});
+      enqueue({key: key, view: views.history, account: account, chat: chat, ops: ops, shadow: next, mark: clearMark});
       pump();
     }
     function fetchOlder() {
@@ -490,6 +522,10 @@ function create(options) {
         if (!result.ok) { readFailed(result); return; }
         options.updates.adopt(account, result.data.updates_cursor);
         var found = Array.isArray(result.data.items) ? result.data.items : [];
+        if (Array.isArray(result.data.missing)) {
+          missingIds = result.data.missing.filter(function(id) { return recordsModule.MESSAGE_PATTERN.test(id || ''); });
+        }
+        olderPartial = result.data.partial === true;
         if (options.remember) { found.forEach(function(item) { options.remember(account, chat, item); }); }
         extra = records.messages(found, chat, limits.historyText);
         done();
@@ -515,13 +551,21 @@ function create(options) {
     var value = settings();
     if (!value || !target.variant) { return; }
     var token = link.token();
-    reading = {key: 'm'};
+    reading = {key: 'm', account: target.account};
     var params = {index: target.index, width: target.spec.width, height: target.spec.height, shape: target.spec.shape, budget: target.spec.budget,
       formats: target.spec.formats, reveal: target.spec.reveal ? 1 : 0, known_variant: target.variant};
     reading.handle = options.api.media(value, target.account, target.chat, target.message, params, function(result) {
       if (!link.live(token) || !reading || reading.key !== 'm') { return; }
       reading = null;
-      if (!result.ok) { pump(); return; }
+      if (!result.ok) {
+        if (media === target && (result.status === 404 || result.code === 'message.not_found' || result.code === 'message.cache_miss')) {
+          target.variant = null;
+          enqueue({key: 'm|' + target.account, view: views.media, account: target.account, chat: target.chat, ops: [codec.invalidate({view: views.media,
+            reason: protocol.invalidate.changed, chat: target.chat, message: target.message, index: target.index})]});
+        }
+        pump();
+        return;
+      }
       if (result.data.unchanged === true || media !== target) { pump(); return; }
       target.variant = null;
       enqueue({key: 'm|' + target.account, view: views.media, account: target.account, chat: target.chat, ops: [codec.invalidate({view: views.media,
@@ -605,7 +649,7 @@ function create(options) {
     var current = inflight;
     ++current.attempts;
     var token = link.token();
-    options.transport.send(current.message, null, current.job.urgent ? 'urgent' : 'sync', null);
+    options.transport.send(current.message, 'b|' + current.seq, current.job.urgent ? 'urgent' : 'sync', null);
     current.timer = setTimer(function() {
       current.timer = null;
       if (!link.live(token) || inflight !== current) { return; }
@@ -623,20 +667,24 @@ function create(options) {
     }, ACK_TIMEOUT_MS);
   }
 
-  function settle(job, outcome) {
+  function settle(job, outcome, viewLength) {
     var outcomes = protocol.outcome;
     if (outcome === outcomes.deferred) {
+      clearDeferred();
       var token = link.token();
-      setTimer(function() {
+      deferred = {job: job, timer: setTimer(function() {
+        deferred = null;
         if (!link.live(token)) { return; }
         jobs.unshift(job);
         pump();
-      }, DEFER_DELAY_MS);
+      }, DEFER_DELAY_MS)};
       return;
     }
     if (job.shadow !== undefined && job.key) {
-      if (outcome === outcomes.applied && job.shadow) { shadows[job.key] = job.shadow; }
-      else if (outcome !== outcomes.applied || job.shadow === null) { delete shadows[job.key]; }
+      var drifted = outcome === outcomes.applied && job.view === views.chats && job.shadow && job.shadow.ids &&
+        Number.isInteger(viewLength) && viewLength !== job.shadow.ids.length;
+      if (outcome === outcomes.applied && job.shadow && !drifted) { shadows[job.key] = job.shadow; }
+      else if (outcome !== outcomes.applied || job.shadow === null || drifted) { delete shadows[job.key]; }
     }
     if (job.mark !== undefined) { clearDirty(job.account, job.key, job.mark); }
     if (job.done) {
@@ -649,16 +697,19 @@ function create(options) {
     var current = inflight;
     inflight = null;
     if (current.timer) { clearTimer(current.timer); }
+    options.transport.cancel('b|' + current.seq);
     broken = false;
-    settle(current.job, payload.OUTCOME);
+    settle(current.job, payload.OUTCOME, payload.VIEW_LENGTH);
     pump();
     if (interest && interest.account && !state(interest.account).timer && !options.updates.busy(interest.account)) { loop(interest.account); }
   }
 
   function dropView() {
     jobs = jobs.filter(function(job) { return job.view === views.none; });
+    clearDeferred();
     if (inflight) {
       if (inflight.timer) { clearTimer(inflight.timer); }
+      options.transport.cancel('b|' + inflight.seq);
       inflight = null;
     }
     shadows = {};
@@ -772,7 +823,7 @@ function create(options) {
       var entry = state(next.account);
       var wanted = tempo(next.account);
       var faster = !previous || previous.account !== next.account || previous.flags !== next.flags || previous.view !== next.view;
-      if (faster && !options.updates.busy(next.account)) {
+      if (faster && !options.updates.busy(next.account) && !(entry.errors > 0 && entry.timer)) {
         if (!options.updates.primed(next.account) || !entry.timer || (wanted !== null && wanted <= TEMPO_ACTIVE_MS)) { loop(next.account); }
         else { schedule(next.account, wanted); }
       }
@@ -784,6 +835,7 @@ function create(options) {
   function pulledChats(account, list, items, summary, op, mark) {
     var key = chatsKey(account, list);
     jobs = jobs.filter(function(job) { return job.key !== key; });
+    clearDeferred(function(job) { return job.key === key; });
     if (op === protocol.page_op.next) {
       var shadow = shadows[key];
       if (!shadow) { return; }
@@ -802,6 +854,7 @@ function create(options) {
     var key = historyKey(account, chat);
     var ops = protocol.page_op;
     jobs = jobs.filter(function(job) { return job.key !== key; });
+    clearDeferred(function(job) { return job.key === key; });
     if (op === ops.first || !shadows[key]) {
       if (op !== ops.first && op !== ops.refresh) { return; }
       shadows[key] = diff.historyShadow(items);
@@ -829,8 +882,8 @@ function create(options) {
   }
 
   function pulledMedia(value) {
-    media = value && value.variant ? {account: value.account, chat: value.chat, message: value.message, index: value.index, spec: value.spec,
-      variant: value.variant, check: false} : media;
+    media = value && value.variant ? {account: value.account, chat: value.chat, message: value.message, item: value.item || '', index: value.index,
+      spec: value.spec, variant: value.variant, check: false} : media;
   }
 
   function deliver(record, done) {
@@ -847,7 +900,11 @@ function create(options) {
     if (readTimer) { clearTimer(readTimer); }
     if (accountsTimer) { clearTimer(accountsTimer); }
     if (reading && reading.handle && typeof reading.handle.abort === 'function') { reading.handle.abort(); }
-    if (inflight && inflight.timer) { clearTimer(inflight.timer); }
+    clearDeferred();
+    if (inflight) {
+      if (inflight.timer) { clearTimer(inflight.timer); }
+      options.transport.cancel('b|' + inflight.seq);
+    }
     readTimer = null;
     accountsTimer = null;
     reading = null;

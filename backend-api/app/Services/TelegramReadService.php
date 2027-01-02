@@ -120,6 +120,7 @@ final readonly class TelegramReadService
             'events' => $events,
             'cursor' => $upstream['cursor'] ?? null,
             'has_more' => ($upstream['has_more'] ?? false) === true,
+            'authorization_generation' => is_int($upstream['authorization_generation'] ?? null) ? $upstream['authorization_generation'] : $account->authorization_generation,
             'status' => [
                 'connection' => is_string($upstream['connection'] ?? null) ? $upstream['connection'] : 'unknown',
                 'proxy' => $this->repository->usesProxy($account),

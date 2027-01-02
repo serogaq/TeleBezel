@@ -596,6 +596,7 @@ test('watch read contract shapes match the shared fixtures', function (): void {
         ->assertJsonPath('data.connection', 'updating')
         ->json();
     $updates = $this->getJson($this->base.'/updates')->assertOk()
+        ->assertJsonPath('data.authorization_generation', 1)
         ->assertJsonPath('data.status.connection', 'updating')
         ->assertJsonPath('data.status.proxy', false)
         ->json();
@@ -976,7 +977,7 @@ test('a channel photo travels from TDLib through the renderer to the watch and i
         }
         $this->withToken($device)->getJson($url.'&reveal=1')->assertOk()->assertJsonPath('data.state', $state)->assertJsonPath('data.retry_after', 1);
     }
-    foreach ([0, 1] as $round) {
+    foreach ([0, 1, 2] as $round) {
         $this->td->control($message);
         $this->td->control($history());
         $this->td->control($file(true));

@@ -11,6 +11,12 @@ security:
   - bearerAuth: []
 paths:
   /v1/telegram/accounts:
+    get:
+      description: Paginated durable account slots; device and maintenance tokens.
+      responses:
+        '200':
+          description: Account snapshots
+          content: {application/json: {schema: {type: object, properties: {data: {type: array, items: {$ref: '#/components/schemas/Account'}}}}}}
     post:
       description: Store a durable account creation intent; maintenance token or web session only.
       parameters:
@@ -140,13 +146,14 @@ paths:
         - {in: query, name: cursor, schema: {type: string}}
         - {in: query, name: limit, schema: {type: integer, maximum: 100, default: 100}}
         - {in: query, name: types, description: 'Comma-separated event groups: chat, message, send, connection, unread, media; all by default', schema: {type: string}}
+        - {in: query, name: wait, description: 'Optional wait seconds (default 0; Stage 6 polls with wait=0 and TDLIB_UPDATES_WAIT_MAX_SECONDS=0 keeps updates strictly request/response)', schema: {type: integer, minimum: 0, maximum: 25, default: 0}}
       responses:
         '200':
           description: >-
             The single event endpoint: a replayable invalidation journal plus the current Telegram connection status.
             Clients poll it with the last cursor it returned and wait=0; it has its own limit of 120 requests per minute
             per token. A lost range answers sync.resync_required (409).
-          content: {application/json: {schema: {type: object, properties: {data: {type: object, required: [events, cursor, has_more, status], properties: {events: {type: array, items: {$ref: '#/components/schemas/UpdateEvent'}}, cursor: {type: string}, has_more: {type: boolean}, status: {$ref: '#/components/schemas/ConnectionStatus'}}}}}}}
+          content: {application/json: {schema: {type: object, properties: {data: {type: object, required: [events, cursor, has_more, status, authorization_generation], properties: {events: {type: array, items: {$ref: '#/components/schemas/UpdateEvent'}}, cursor: {type: string}, has_more: {type: boolean}, status: {$ref: '#/components/schemas/ConnectionStatus'}, authorization_generation: {type: integer, minimum: 0}}}}}}}
         '409': {$ref: '#/components/responses/SafeError'}
   /v1/telegram/accounts/{account}/chats/{chat}/interests/{view}:
     put:
@@ -164,6 +171,14 @@ components:
     View: {in: query, name: view_id, required: true, schema: {type: string, format: uuid}}
     ViewPath: {in: path, name: view, required: true, schema: {type: string, format: uuid}}
   schemas:
+    Account:
+      type: object
+      required: [id, state, authorization_generation]
+      properties:
+        id: {type: string, format: uuid}
+        display_name: {type: [string, 'null']}
+        state: {type: string}
+        authorization_generation: {type: integer, minimum: 0, description: Monotonic generation advanced whenever the account leaves the authorized state for a new Telegram session}
     Page:
       type: object
       required: [items, stale, partial, has_more, next_cursor, retry_cursor, updates_cursor, observed_at, source]
